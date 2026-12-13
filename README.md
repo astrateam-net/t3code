@@ -1,6 +1,11 @@
 # T3 Code for AstraTeam Coder
 
-This repository tracks a Quilt series over the official T3 Code v0.1.16 submodule.
+[![Frontend](https://github.com/astrateam-net/t3code-frontend/actions/workflows/frontend.yml/badge.svg?branch=main)](https://github.com/astrateam-net/t3code-frontend/actions/workflows/frontend.yml)
+[![Release](https://img.shields.io/github/v/release/astrateam-net/t3code-frontend)](https://github.com/astrateam-net/t3code-frontend/releases/latest)
+
+Open the active T3 Code project or file in a sibling Coder editor with one click
+or your favorite editor shortcut. AstraTeam maintains this Quilt series over
+[upstream T3 Code v0.1.16](https://github.com/pingdotgg/t3code/tree/v0.1.16).
 Only the web client changes. The stock server, authentication and SSH integration stay upstream.
 
 ## Open in
@@ -17,6 +22,21 @@ The template must provide both sibling Coder apps with slugs `code-server`
 and `vscode-web`. The client preserves the proxy suffix and port and passes
 the absolute path as a single encoded folder or file parameter. Other connected
 environments, direct LAN access and desktop retain their own editor behavior.
+
+## Download
+
+For T3 Code v0.1.16, download the [matching web bundle](https://github.com/astrateam-net/t3code-frontend/releases/tag/v0.1.16-at.1)
+and verify it before extracting into an empty directory.
+
+```sh
+base=https://github.com/astrateam-net/t3code-frontend/releases/download/v0.1.16-at.1
+file=t3code-web-0.1.16.tar.gz
+curl -fsSLO "$base/$file"
+echo "cf746f7ebe0fd500bc2f360d1d846e5534a43058ed07d58d474b05ae1b2a652f  $file" | shasum -a 256 -c -
+```
+
+The bundle contains static assets only. See [Deployment boundary](#deployment-boundary)
+before switching your Coder tile.
 
 ## Build
 
@@ -43,13 +63,9 @@ old compiled-JavaScript overlay when switching to this build. Retain the tile's
 pairing flow and upstream API and WebSocket routes. A release upload alone
 does not change any workspaces. Do not copy private GitHub credentials into the client.
 
-## Maintain the series
+## Project information
 
-Run `export QUILTRC="$PWD/.quiltrc"` and `scripts/frontend apply`.
-Use `quilt new` for a new patch and `quilt add lib/t3code/...` before editing.
-Run `quilt refresh`, pop the series, then retest from a clean checkout.
-Commit the refreshed patches and series with the submodule popped.
-
-For a new upstream release, pop first, fetch the upstream tag, check it out
-inside lib/t3code, stage the gitlink, and update APP_VERSION in scripts/frontend.
-Reinstall, reapply and review conflicts. Verify the server version before rollout.
+- [Contribution guide](CONTRIBUTING.md) covers Quilt, tests and upstream upgrades.
+- [Security policy](SECURITY.md) covers deployment and private reporting.
+- [Upstream MIT license](https://github.com/pingdotgg/t3code/blob/v0.1.16/LICENSE)
+  applies to T3 Code. Releases include its license and third-party notices.

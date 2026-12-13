@@ -1,25 +1,38 @@
 name: Frontend
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  # Required by the main branch ruleset. Run on every PR, including documentation.
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.14.0
-      - uses: pnpm/action-setup@v4
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 12.26.0
       - run: sudo apt-get update && sudo apt-get install -y quilt
+      - name: Check patch coverage and clean removal
+        run: |
+          diff -u <(LC_ALL=C sort patches/series) <(git ls-files 'patches/*.diff' | sed 's|^patches/||' | LC_ALL=C sort)
+          scripts/frontend apply
+          scripts/frontend pop
+          test -z "$(git -C lib/t3code status --porcelain)"
       - run: scripts/frontend install
       - run: scripts/frontend test
         env:
@@ -27,8 +40,19 @@ jobs:
       - run: scripts/frontend build
         env:
           NODE_OPTIONS: --max-old-space-size=6144
-      - uses: actions/upload-artifact@v4
+      - name: Verify the release archive
+        working-directory: dist
+        run: |
+          shasum -a 256 -c SHA256SUMS
+          tar -tzf t3code-web-*.tar.gz > "$RUNNER_TEMP/archive.txt"
+          for file in index.html LICENSE third-party-licenses.json; do
+            grep -Fx "./$file" "$RUNNER_TEMP/archive.txt"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: t3code-web
-          path: dist/
+          path: |
+            dist/t3code-web-*.tar.gz
+            dist/SHA256SUMS
+          compression-level: 0
           if-no-files-found: error
