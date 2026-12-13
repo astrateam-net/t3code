@@ -1,0 +1,1198 @@
+Index: b/lib/t3code/apps/server/package.json
+===================================================================
+--- a/lib/t3code/apps/server/package.json
++++ b/lib/t3code/apps/server/package.json
+@@ -40,6 +40,7 @@
+     "@effect/platform-node": "catalog:",
+     "@effect/platform-node-shared": "catalog:",
+     "@ff-labs/fff-node": "0.11.0",
++    "@makeplane/plane-node-sdk": "0.3.2",
+     "@muse-code/sdk": "1.4.6",
+     "@t3tools/issue-tracker-jira": "workspace:*",
+     "@t3tools/issue-tracker-linear": "workspace:*",
+Index: b/lib/t3code/apps/server/src/issue/IssueService.test.ts
+===================================================================
+--- a/lib/t3code/apps/server/src/issue/IssueService.test.ts
++++ b/lib/t3code/apps/server/src/issue/IssueService.test.ts
+@@ -789,3 +789,42 @@
+     }),
+   );
+ });
++
++describe("Plane project bindings", () => {
++  it.effect("combines whole projects and modules without duplicating a shared issue", () =>
++    Effect.gen(function* () {
++      const kind = IssueTrackerKind.make("plane");
++      const calls: string[] = [];
++      const tracker = fakeStandaloneTracker({
++        listIssues: ({ scope }) => {
++          calls.push(scope);
++          const key = scope === "sales" ? "SALES-1" : "OPS-2";
++          return Effect.succeed({
++            items: [{ ...issue(key), url: `https://plane.example.org/acme/browse/${key}` }],
++            nextCursor: null,
++          });
++        },
++      });
++      const service = yield* makeService({
++        projects: [project({ id: "notes" })],
++        trackers: [
++          {
++            ...tracker,
++            kind,
++            standalone: { ...tracker.standalone, tracker: kind, host: "plane" },
++          } as StandaloneIssueTrackerApi,
++        ],
++        bindings: {
++          notes: {
++            tracker: kind,
++            scope: "ops/purchasing",
++            additionalScopes: ["sales/review", "sales", "ops/payments"],
++          },
++        },
++      });
++      const answer = yield* service.list({ state: "open", projectId: "notes" as ProjectId });
++      expect(calls.sort()).toEqual(["ops/payments", "ops/purchasing", "sales"]);
++      expect(answer.entries.map((row) => row.key).sort()).toEqual(["OPS-2", "SALES-1"]);
++    }),
++  );
++});
+Index: b/lib/t3code/apps/server/src/issue/IssueService.ts
+===================================================================
+--- a/lib/t3code/apps/server/src/issue/IssueService.ts
++++ b/lib/t3code/apps/server/src/issue/IssueService.ts
+@@ -467,6 +467,15 @@
+       const key = listCursorKey(project);
+       if (!scopes.has(key)) scopes.set(key, project);
+     }
++    // A whole Plane project already includes its modules. Keep the saved bindings
++    // intact so existing links still resolve and removing the project restores them.
++    for (const [key, project] of scopes) {
++      if (project.tracker !== "plane") continue;
++      const [parent, module] = project.scope.split("/");
++      if (parent && module && scopes.has(listCursorKey({ ...project, scope: parent }))) {
++        scopes.delete(key);
++      }
++    }
+     const continuing = input.cursors;
+     const viewers = new Map<string, string>();
+     const trackers = new Map<string, IssueTrackerSummary>();
+@@ -605,6 +614,7 @@
+         detail: "Issues cannot be browsed for this host yet.",
+       });
+     }
++    const seenPlane = new Set<string>();
+     const sortField = sort === "created" ? "createdAt" : "updatedAt";
+     const parseSortTime = (iso: string) => {
+       const time = Date.parse(iso);
+@@ -619,7 +629,14 @@
+     return {
+       viewers: Object.fromEntries(viewers),
+       trackers: [...trackers.values()],
+-      entries,
++      // Two modules may contain the same work item. The client also merges
++      // canonical URLs across continuation pages.
++      entries: entries.filter((entry) => {
++        if (entry.tracker !== "plane") return true;
++        if (seenPlane.has(entry.url)) return false;
++        seenPlane.add(entry.url);
++        return true;
++      }),
+       errors,
+       nextCursors,
+       scopes: [...scopes.values()].map((project) => ({
+Index: b/lib/t3code/apps/server/src/issue/IssueTrackerRegistry.ts
+===================================================================
+--- a/lib/t3code/apps/server/src/issue/IssueTrackerRegistry.ts
++++ b/lib/t3code/apps/server/src/issue/IssueTrackerRegistry.ts
+@@ -40,6 +40,7 @@
+ /** Trackers that are not a git host's own. Each signs requests with a credential from Settings. */
+ const STANDALONE_TRACKERS = new Map([
+   [IssueTrackerKind.make("linear"), () => import("@t3tools/issue-tracker-linear/server/driver")],
++  [IssueTrackerKind.make("plane"), () => import("./plane/driver.ts")],
+   [IssueTrackerKind.make("jira"), () => import("@t3tools/issue-tracker-jira/server/driver")],
+ ]);
+ 
+Index: b/lib/t3code/apps/server/src/issue/plane/driver.test.ts
+===================================================================
+--- /dev/null
++++ b/lib/t3code/apps/server/src/issue/plane/driver.test.ts
+@@ -0,0 +1,154 @@
++import { IssueTrackerHost } from "@t3tools/source-control-core/server/IssueTrackerHost";
++import * as Effect from "effect/Effect";
++import { describe, expect, it } from "@effect/vitest";
++import { vi } from "vite-plus/test";
++
++import { make } from "./driver.ts";
++
++const site = "https://plane.example.org";
++const credential = { fields: { baseUrl: site, workspace: "business" }, token: "test-only" };
++const project = "2e480235-0407-4e16-97b8-498e3b4c4184";
++const moduleId = "528d1c5d-6348-4e6d-b912-1b3341dd630f";
++const key = "41b29dbb-05bd-4eb6-84d8-c6895a2a3023";
++const scope = `${project}/${moduleId}`;
++const target = { scope, host: "plane", cwd: "/notes", key };
++const date = "2026-03-04T00:00:00.000Z";
++const item = {
++  id: key,
++  project,
++  sequence_id: 42,
++  name: "Review quotations",
++  created_at: date,
++  updated_at: date,
++  created_by: "buyer",
++  assignees: ["buyer"],
++  labels: ["label"],
++  state: "review",
++  description_stripped: "Check both quotes.",
++};
++const tracker = make.pipe(
++  Effect.provideService(IssueTrackerHost, {
++    credentials: { get: () => Effect.succeedSome(credential) },
++  }),
++);
++const page = (results: unknown[]) => ({
++  results,
++  next_page_results: false,
++  total_count: results.length,
++});
++
++describe("Plane issue tracker", () => {
++  it.effect(
++    "discovers a workspace and reads the same issue by module and project without a checkout",
++    () =>
++      Effect.gen(function* () {
++        const paths: string[] = [];
++        using http = vi.spyOn(globalThis, "fetch").mockImplementation(async (request, options) => {
++          const url = new URL(String(request));
++          expect(url.origin).toBe(site);
++          expect(options?.redirect).toBe("error");
++          expect(new Headers(options?.headers).get("x-api-key")).toBe(credential.token);
++          const path = url.pathname;
++          paths.push(path + url.search);
++          if (path.endsWith("/users/me/"))
++            return Response.json({ id: "buyer", display_name: "Ari" });
++          if (path.endsWith("/projects/"))
++            return Response.json(page([{ id: project, name: "Operations", identifier: "OPS" }]));
++          if (path.endsWith("/modules/"))
++            return Response.json(page([{ id: moduleId, name: "Procurement" }]));
++          if (path.endsWith("/" + project + "/")) return Response.json({ identifier: "OPS" });
++          if (path.endsWith("/states/"))
++            return Response.json(page([{ id: "review", name: "In review", group: "started" }]));
++          if (path.endsWith("/labels/"))
++            return Response.json(page([{ id: "label", name: "Budget" }]));
++          if (path.endsWith("/project-members/"))
++            return Response.json([{ id: "buyer", display_name: "Ari" }]);
++          if (path.endsWith("/comments/"))
++            return Response.json(
++              page([{ id: "reply", actor: "buyer", created_at: date, comment_stripped: "Ready" }]),
++            );
++          if (path.endsWith("/" + key + "/")) return Response.json(item);
++          if (path.endsWith("/module-issues/") || path.endsWith("/work-items/"))
++            return Response.json({
++              ...page([item]),
++              next_page_results: true,
++              next_cursor: "cursor2",
++            });
++          return new Response(null, { status: 404 });
++        });
++        const api = yield* tracker;
++        const probe = yield* api.probeCredential(credential);
++        expect(probe.scopes.map((s) => s.key)).toEqual([project, scope]);
++        const input = {
++          ...target,
++          limit: 10,
++          sort: "updated",
++          involvement: "assigned",
++          viewer: "buyer",
++          state: "open",
++          query: "quot",
++          labels: ["Budget"],
++          cursor: "cursor1",
++        } as const;
++        const byModule = yield* api.listIssues(input);
++        const byProject = yield* api.listIssues({ ...input, scope: project });
++        expect(byModule.items).toEqual(byProject.items);
++        expect(byModule.items[0]).toMatchObject({
++          key,
++          displayKey: "OPS-42",
++          state: { name: "In review" },
++          assignees: [{ name: "Ari" }],
++        });
++        expect(
++          paths.some(
++            (path) =>
++              path.includes("/modules/" + moduleId + "/module-issues/") &&
++              path.includes("cursor=cursor1"),
++          ),
++        ).toBe(true);
++        expect(byModule.nextCursor).toBe("cursor2");
++        const detail = yield* api.getIssue(target);
++        expect(detail).toMatchObject({
++          body: "Check both quotes.",
++          comments: [{ body: "Ready" }],
++          viewerPermissions: { edit: false, comment: false },
++        });
++        expect(api.parseIssueUrl(new URL(detail.url))).toEqual({
++          host: "plane",
++          workspace: probe.workspace,
++          scope: project,
++          key,
++        });
++        expect(http).toHaveBeenCalled();
++      }),
++  );
++  it.effect("refuses unsafe origins and malformed IDs before sending the credential", () =>
++    Effect.gen(function* () {
++      using http = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected request"));
++      const api = yield* tracker;
++      for (const baseUrl of [
++        "http://plane.example.org",
++        "https://user@plane.example.org",
++        "https://plane.example.org/path",
++      ]) {
++        yield* Effect.flip(
++          api.probeCredential({ ...credential, fields: { ...credential.fields, baseUrl } }),
++        );
++      }
++      yield* Effect.flip(api.getIssue({ ...target, key: "../outside" }));
++      expect(http).not.toHaveBeenCalled();
++    }),
++  );
++  it.effect("keeps denied API payloads and keys out of reported errors", () =>
++    Effect.gen(function* () {
++      using http = vi
++        .spyOn(globalThis, "fetch")
++        .mockResolvedValue(Response.json({ detail: credential.token }, { status: 401 }));
++      const api = yield* tracker;
++      const error = yield* Effect.flip(api.probeCredential(credential));
++      expect(error.reason).toBe("unauthenticated");
++      expect(JSON.stringify(error)).not.toContain(credential.token);
++      expect(http).toHaveBeenCalledTimes(1);
++    }),
++  );
++});
+Index: b/lib/t3code/apps/server/src/issue/plane/driver.ts
+===================================================================
+--- /dev/null
++++ b/lib/t3code/apps/server/src/issue/plane/driver.ts
+@@ -0,0 +1,397 @@
++import {
++  BaseResource,
++  HttpError,
++  PlaneClient,
++  type PaginatedResponse,
++  type State,
++  type User,
++  type WorkItemBase,
++} from "@makeplane/plane-node-sdk";
++import { IssueTrackerKind, type IssueActor, type IssueState } from "@t3tools/contracts";
++import {
++  IssueTrackerError,
++  type IssueTrackerCredential,
++  type StandaloneIssueTrackerApi,
++  type TrackerIssueSummary,
++} from "@t3tools/source-control-core/server/IssueTracker";
++import { IssueTrackerHost } from "@t3tools/source-control-core/server/IssueTrackerHost";
++import * as DateTime from "effect/DateTime";
++import * as Schema from "effect/Schema";
++import * as Effect from "effect/Effect";
++import * as Option from "effect/Option";
++
++import { assertInScope, discoverScopes, listScopedWorkItems, parseScope } from "./scopes.ts";
++
++const isTrackerError = Schema.is(IssueTrackerError);
++const kind = IssueTrackerKind.make("plane");
++const slug = /^[a-zA-Z0-9_-]+$/;
++const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
++
++function failure(operation: string, reason: IssueTrackerError["reason"], detail: string) {
++  return new IssueTrackerError({ tracker: kind, operation, reason, detail });
++}
++
++function toError(operation: string, error: unknown) {
++  if (isTrackerError(error)) return error;
++  const status = error instanceof HttpError ? error.statusCode : null;
++  switch (status) {
++    case 401:
++      return failure(operation, "unauthenticated", "Check the Plane API key.");
++    case 403:
++      return failure(operation, "failed", "Plane denied access to this resource.");
++    case 404:
++      return failure(operation, "not-found", "Plane resource not found.");
++    case 429:
++      return failure(operation, "rate-limited", "Plane rate limit reached. Retry later.");
++    default:
++      return failure(
++        operation,
++        "failed",
++        "Could not read Plane. Check the instance URL and workspace.",
++      );
++  }
++}
++
++// SDK v1 uses global Axios defaults. Keep the SDK paths and authentication but
++// never forward X-API-Key through redirects, or alter another account's transport.
++class ReadTransport extends BaseResource {
++  override async get<T>(path: string, params?: Record<string, unknown>): Promise<T> {
++    const url = new URL(this.buildUrl(path));
++    for (const [key, value] of Object.entries(params ?? {})) {
++      if (value != null) url.searchParams.set(key, String(value));
++    }
++    // oxlint-disable-next-line effecttsgo/global-fetch -- The SDK expects a Promise transport with explicit redirect denial.
++    const response = await fetch(url, {
++      headers: this.getHeaders(),
++      redirect: "error",
++      signal: AbortSignal.timeout(15_000),
++    });
++    if (!response.ok) {
++      await response.body?.cancel();
++      throw new HttpError("Plane request failed", response.status);
++    }
++    return (await response.json()) as T;
++  }
++}
++
++function connect(credential: IssueTrackerCredential) {
++  const origin = URL.parse(credential.fields["baseUrl"] ?? "");
++  const workspace = credential.fields["workspace"] ?? "";
++  if (
++    !origin ||
++    origin.protocol !== "https:" ||
++    origin.username ||
++    origin.password ||
++    origin.pathname !== "/" ||
++    origin.search ||
++    origin.hash ||
++    !slug.test(workspace)
++  ) {
++    throw failure("connect", "failed", "Enter an HTTPS Plane origin and a workspace slug.");
++  }
++  const client = new PlaneClient({ baseUrl: origin.origin, apiKey: credential.token });
++  const transport = new ReadTransport(client.config);
++  const get = transport.get.bind(transport);
++  for (const resource of [
++    client.projects,
++    client.modules,
++    client.users,
++    client.labels,
++    client.states,
++    client.workItems,
++    client.workItems.comments,
++  ]) {
++    Object.assign(resource, { get });
++  }
++  const site = origin.origin === "https://api.plane.so" ? "https://app.plane.so" : origin.origin;
++  return { client, workspace, site };
++}
++
++type Connection = ReturnType<typeof connect>;
++
++function parseIssueUrl(url: URL) {
++  const [, workspace, projects, scope, issues, key, ...rest] = url.pathname.split("/");
++  if (
++    url.protocol !== "https:" ||
++    url.username ||
++    url.password ||
++    !workspace ||
++    !slug.test(workspace) ||
++    projects !== "projects" ||
++    !scope ||
++    !uuid.test(scope) ||
++    (issues !== "issues" && issues !== "work-items") ||
++    !key ||
++    !uuid.test(key) ||
++    rest.some(Boolean)
++  )
++    return null;
++  return { host: "plane", workspace: `${url.host}/${workspace}`, scope, key };
++}
++
++function state(value: State): IssueState {
++  return value.group === "completed" || value.group === "cancelled"
++    ? { category: "closed", name: value.name, closeReason: value.group }
++    : { category: "open", name: value.name };
++}
++
++function account(user: User) {
++  if (!user.id) throw new Error("Missing Plane user ID");
++  return user.id;
++}
++
++function name(user: User) {
++  return (
++    user.display_name?.trim() || [user.first_name, user.last_name].filter(Boolean).join(" ") || null
++  );
++}
++
++function next<T>(page: PaginatedResponse<T>, previous?: string) {
++  return page.next_page_results !== false && page.next_cursor && page.next_cursor !== previous
++    ? page.next_cursor
++    : null;
++}
++
++async function collect<T>(
++  read: (params: {
++    limit: number;
++    per_page: number;
++    cursor?: string;
++  }) => Promise<PaginatedResponse<T>>,
++) {
++  const results: T[] = [];
++  const seen = new Set<string>();
++  let cursor: string | null = null;
++  do {
++    const page: PaginatedResponse<T> = await read({
++      limit: 100,
++      per_page: 100,
++      ...(cursor ? { cursor } : {}),
++    });
++    if (cursor) seen.add(cursor);
++    results.push(...page.results);
++    cursor = next(page, cursor ?? undefined);
++  } while (cursor && !seen.has(cursor));
++  return results;
++}
++
++async function metadata({ client, workspace, site }: Connection, project: string) {
++  const [info, members, states, labels] = await Promise.all([
++    client.projects.retrieve(workspace, project),
++    client.projects.getMembers(workspace, project),
++    collect((params) => client.states.list(workspace, project, params)),
++    collect((params) => client.labels.list(workspace, project, params)),
++  ]);
++  const actor = (id: string): IssueActor => {
++    const user = members.find((member) => member.id === id);
++    return { login: id, name: user ? name(user) : null, avatarUrl: user?.avatar_url ?? null };
++  };
++  function summary(item: WorkItemBase): TrackerIssueSummary {
++    if (!uuid.test(item.id) || item.project !== project) throw new Error("Invalid Plane item");
++    const current = states.find((s) => s.id === item.state);
++    return {
++      key: item.id,
++      displayKey: `${info.identifier || info.name}-${item.sequence_id}`,
++      url: `${site}/${workspace}/projects/${project}/issues/${item.id}`,
++      title: item.name,
++      author: item.created_by ? actor(item.created_by) : null,
++      createdAt: DateTime.formatIso(DateTime.makeUnsafe(item.created_at)),
++      updatedAt: DateTime.formatIso(DateTime.makeUnsafe(item.updated_at)),
++      closedAt: item.completed_at
++        ? DateTime.formatIso(DateTime.makeUnsafe(item.completed_at))
++        : null,
++      state: current
++        ? state(current)
++        : item.completed_at
++          ? { category: "closed", name: "Completed" }
++          : { category: "open", name: "Open" },
++      labels: labels
++        .filter((label) => item.labels?.includes(label.id))
++        .map((label) => ({ name: label.name, color: label.color ?? null })),
++      assignees: (item.assignees ?? []).map(actor),
++      commentCount:
++        "comment_count" in item && typeof item.comment_count === "number" ? item.comment_count : 0,
++    };
++  }
++  return { actor, summary, states: states.map(state) };
++}
++
++async function comments(
++  { client, workspace }: Connection,
++  project: string,
++  key: string,
++  actor: (id: string) => IssueActor,
++  cursor?: string,
++) {
++  const params = { limit: 50, per_page: 50, order_by: "-created_at", cursor };
++  const page = await client.workItems.comments.list(workspace, project, key, params);
++  return {
++    comments: page.results
++      .flatMap((c) => {
++        const id = c.actor || c.created_by;
++        return !c.created_at || c.deleted_at
++          ? []
++          : [
++              {
++                id: c.id,
++                author: id ? actor(id) : null,
++                body: c.comment_stripped ?? "",
++                createdAt: DateTime.formatIso(DateTime.makeUnsafe(c.created_at)),
++                url: null,
++                internal: c.access === "INTERNAL",
++              },
++            ];
++      })
++      .reverse(),
++    nextCursor: next(page, cursor),
++    total: page.total_count,
++  };
++}
++
++export const make = Effect.gen(function* () {
++  const host = yield* IssueTrackerHost;
++  function request<A>(
++    operation: string,
++    run: (connection: Connection) => Promise<A>,
++    probe?: IssueTrackerCredential,
++  ) {
++    const credential = probe ? Effect.succeedSome(probe) : host.credentials.get(kind);
++    return credential.pipe(
++      Effect.flatMap((option) =>
++        Effect.tryPromise({
++          try: async () => {
++            if (Option.isNone(option))
++              throw failure(operation, "unauthenticated", "Connect Plane in Settings.");
++            return run(connect(option.value));
++          },
++          catch: (error) => toError(operation, error),
++        }),
++      ),
++    );
++  }
++  const api: StandaloneIssueTrackerApi = {
++    kind,
++    parseIssueUrl,
++    standalone: {
++      tracker: kind,
++      displayName: "Plane",
++      host: "plane",
++      scopeNoun: "project or module",
++      credential: {
++        label: "API key",
++        helpUrl: null,
++        fields: [
++          { key: "baseUrl", label: "Plane API origin", placeholder: "https://plane.example.com" },
++          { key: "workspace", label: "Workspace slug", placeholder: "my-team" },
++        ],
++      },
++    },
++    capabilities: {
++      create: false,
++      edit: false,
++      comment: false,
++      labels: false,
++      assignees: false,
++      reactions: false,
++      templates: false,
++      linkedPullRequests: false,
++      events: false,
++      search: true,
++    },
++    probeCredential: (credential) =>
++      request(
++        "connect",
++        async ({ client, workspace, site }) => {
++          const user = await client.users.me();
++          return {
++            account: name(user) || account(user),
++            workspace: `${new URL(site).host}/${workspace}`,
++            scopes: await discoverScopes(client, workspace),
++          };
++        },
++        credential,
++      ),
++    getViewer: () => request("getViewer", async ({ client }) => account(await client.users.me())),
++    listIssues: (input) =>
++      request("listIssues", async (connection) => {
++        const { client, workspace } = connection;
++        const { projectId } = parseScope(input.scope);
++        const query = input.query?.trim().toLowerCase();
++        const [meta, page] = await Promise.all([
++          metadata(connection, projectId),
++          listScopedWorkItems(client, workspace, input.scope, {
++            per_page: Math.min(input.limit, 100),
++            order_by: input.sort === "created" ? "-created_at" : "-updated_at",
++            ...(input.cursor ? { cursor: input.cursor } : {}),
++          }),
++        ]);
++        const items = page.results.map(meta.summary).filter((issue) => {
++          if (input.state !== "all" && issue.state.category !== input.state) return false;
++          if (query && !`${issue.displayKey} ${issue.title}`.toLowerCase().includes(query))
++            return false;
++          if (input.labels?.some((name) => !issue.labels.some((label) => label.name === name)))
++            return false;
++          if (input.assignee && !issue.assignees.some((a) => a.login === input.assignee))
++            return false;
++          switch (input.involvement) {
++            case "assigned":
++              return issue.assignees.some((a) => a.login === input.viewer);
++            case "authored":
++              return issue.author?.login === input.viewer;
++            case "mentioned":
++              return false;
++            case "all":
++              return true;
++          }
++        });
++        return { items, nextCursor: next(page, input.cursor) };
++      }),
++    getIssue: (input) =>
++      request("getIssue", async (connection) => {
++        const { client, workspace } = connection;
++        const { projectId } = parseScope(input.scope);
++        if (!uuid.test(input.key))
++          throw failure("getIssue", "not-found", "Invalid Plane issue ID.");
++        await assertInScope(client, workspace, input.scope, input.key);
++        const [meta, item, viewer] = await Promise.all([
++          metadata(connection, projectId),
++          client.workItems.retrieve(workspace, projectId, input.key),
++          client.users.me(),
++        ]);
++        if (item.id !== input.key) throw failure("getIssue", "not-found", "Plane issue not found.");
++        const summary = meta.summary(item);
++        const page = await comments(connection, projectId, input.key, meta.actor).catch(() => null);
++        return {
++          ...summary,
++          body: item.description_stripped ?? "",
++          viewer: account(viewer),
++          viewerPermissions: {
++            edit: false,
++            setState: false,
++            labels: false,
++            assignees: false,
++            comment: false,
++          },
++          states: meta.states,
++          comments: page?.comments ?? [],
++          commentsCursor: page?.nextCursor ?? null,
++          commentCount: page?.total ?? summary.commentCount,
++          commentsUnavailable: page === null,
++          events: [],
++          linkedPullRequests: [],
++        };
++      }),
++    getComments: (input) =>
++      request("getComments", async (connection) => {
++        const { client, workspace } = connection;
++        const { projectId } = parseScope(input.scope);
++        if (!uuid.test(input.key))
++          throw failure("getComments", "not-found", "Invalid Plane issue ID.");
++        await assertInScope(client, workspace, input.scope, input.key);
++        const meta = await metadata(connection, projectId);
++        const page = await comments(connection, projectId, input.key, meta.actor, input.cursor);
++        return { comments: page.comments, nextCursor: page.nextCursor };
++      }),
++  };
++  return api;
++});
+Index: b/lib/t3code/apps/server/src/issue/plane/scopes.test.ts
+===================================================================
+--- /dev/null
++++ b/lib/t3code/apps/server/src/issue/plane/scopes.test.ts
+@@ -0,0 +1,81 @@
++import type { PlaneClient } from "@makeplane/plane-node-sdk";
++import { describe, expect, it, vi } from "vite-plus/test";
++
++import { assertInScope, discoverScopes, listScopedWorkItems, parseScope } from "./scopes.ts";
++
++const ops = "5345bee1-2be2-4c8f-845b-f42e5d72a425";
++const procurement = "9ee8c417-c1ab-4419-9201-442dd832e041";
++const product = "4f0e052f-c213-46c1-943e-7060936281c1";
++const scope = `${ops}/${procurement}`;
++
++function plane() {
++  const api = {
++    projects: { list: vi.fn() },
++    modules: { list: vi.fn(), listWorkItemsInModule: vi.fn() },
++    workItems: { list: vi.fn() },
++  };
++  return { ...api, client: api as unknown as PlaneClient };
++}
++
++describe("Plane project and module bindings", () => {
++  it("offers whole projects alongside named modules across paginated results", async () => {
++    const { client, projects, modules } = plane();
++    projects.list
++      .mockResolvedValueOnce({
++        results: [{ id: ops, name: "Operations", identifier: "OPS" }],
++        next_cursor: "projects2",
++      })
++      .mockResolvedValueOnce({ results: [{ id: product, name: "Product", total_modules: 0 }] });
++    modules.list
++      .mockResolvedValueOnce({
++        results: [{ id: product, name: "Archived", archived_at: "yesterday" }],
++        next_cursor: "modules2",
++      })
++      .mockResolvedValueOnce({ results: [{ id: procurement, name: "Procurement" }] });
++    expect(await discoverScopes(client, "acme")).toEqual([
++      { key: ops, name: "OPS · Operations" },
++      { key: scope, name: "OPS · Operations / Procurement" },
++      { key: product, name: "Product" },
++    ]);
++    expect(modules.list).toHaveBeenCalledTimes(2);
++    expect(modules.list).toHaveBeenLastCalledWith("acme", ops, {
++      per_page: 100,
++      cursor: "modules2",
++    });
++    expect(projects.list).toHaveBeenLastCalledWith("acme", { per_page: 100, cursor: "projects2" });
++  });
++
++  it("uses the dedicated module endpoint and never falls back to all project issues", async () => {
++    const { client, modules, workItems } = plane();
++    const params = { per_page: 12, cursor: "next", order_by: "-updated_at" };
++    modules.listWorkItemsInModule.mockRejectedValue(new Error("Missing module"));
++    await expect(listScopedWorkItems(client, "acme", scope, params)).rejects.toThrow(
++      "Missing module",
++    );
++    expect(modules.listWorkItemsInModule).toHaveBeenCalledWith("acme", ops, procurement, params);
++    expect(workItems.list).not.toHaveBeenCalled();
++    await listScopedWorkItems(client, "acme", product, params);
++    expect(workItems.list).toHaveBeenCalledWith("acme", product, params);
++  });
++
++  it("checks module membership on subsequent pages before detail and comment access", async () => {
++    const { client, modules } = plane();
++    modules.listWorkItemsInModule
++      .mockResolvedValueOnce({ results: [{ id: "a" }], next_cursor: "next" })
++      .mockResolvedValueOnce({ results: [{ id: "b" }], next_page_results: false })
++      .mockResolvedValueOnce({ results: [{ id: "a" }], next_page_results: false });
++    await assertInScope(client, "acme", scope, "b");
++    expect(modules.listWorkItemsInModule).toHaveBeenCalledTimes(2);
++    await expect(assertInScope(client, "acme", scope, "c")).rejects.toThrow("outside");
++  });
++
++  it("rejects malformed or partial module keys and stalled pagination", async () => {
++    for (const bad of ["", `${ops}/`, `${ops}/..`, `${scope}/other`]) {
++      expect(() => parseScope(bad)).toThrow("Invalid");
++    }
++    const { client, projects } = plane();
++    projects.list.mockResolvedValue({ results: [], next_cursor: "stuck" });
++    await expect(discoverScopes(client, "acme")).rejects.toThrow("did not advance");
++    expect(projects.list).toHaveBeenCalledTimes(2);
++  });
++});
+Index: b/lib/t3code/apps/server/src/issue/plane/scopes.ts
+===================================================================
+--- /dev/null
++++ b/lib/t3code/apps/server/src/issue/plane/scopes.ts
+@@ -0,0 +1,97 @@
++import type {
++  ListWorkItemsParams,
++  PaginatedResponse,
++  PlaneClient,
++  WorkItem,
++} from "@makeplane/plane-node-sdk";
++import type { IssueTrackerScope } from "@t3tools/contracts";
++
++const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
++
++// A binding survives both project and module renames. Never interpret a broken
++// module key as a request for the entire project.
++export function parseScope(scope: string): { projectId: string; moduleId?: string } {
++  const [projectId, moduleId, extra] = scope.split("/");
++  if (
++    !projectId ||
++    !uuid.test(projectId) ||
++    extra !== undefined ||
++    (moduleId !== undefined && !uuid.test(moduleId))
++  ) {
++    throw new Error("Invalid Plane project or module scope.");
++  }
++  return moduleId === undefined ? { projectId } : { projectId, moduleId };
++}
++
++async function* pages<T>(load: (params: ListWorkItemsParams) => Promise<PaginatedResponse<T>>) {
++  const seen = new Set<string>();
++  let cursor: string | undefined;
++  while (true) {
++    const page = await load({ per_page: 100, ...(cursor ? { cursor } : {}) });
++    yield page.results;
++    if (page.next_page_results === false || (!page.next_page_results && !page.next_cursor)) return;
++    cursor = page.next_cursor;
++    if (!cursor || seen.has(cursor)) throw new Error("Plane pagination did not advance.");
++    seen.add(cursor);
++  }
++}
++
++export async function discoverScopes(
++  client: PlaneClient,
++  workspace: string,
++): Promise<IssueTrackerScope[]> {
++  const scopes: IssueTrackerScope[] = [];
++  for await (const projects of pages((params) => client.projects.list(workspace, params))) {
++    for (const project of projects) {
++      if (project.archived_at || project.deleted_at) continue;
++      const { projectId } = parseScope(project.id);
++      const name = project.identifier ? `${project.identifier} · ${project.name}` : project.name;
++      scopes.push({ key: projectId, name });
++      if (project.module_view === false || project.total_modules === 0) continue;
++      try {
++        for await (const modules of pages((params) =>
++          client.modules.list(workspace, projectId, params),
++        )) {
++          for (const module of modules) {
++            if (module.archived_at || module.deleted_at || !uuid.test(module.id)) continue;
++            scopes.push({ key: `${projectId}/${module.id}`, name: `${name} / ${module.name}` });
++          }
++        }
++      } catch (error) {
++        // A guest can see a project without having access to its module list.
++        if (error instanceof Error && "statusCode" in error && error.statusCode === 403) continue;
++        throw error;
++      }
++    }
++  }
++  return scopes;
++}
++
++export async function listScopedWorkItems(
++  client: PlaneClient,
++  workspace: string,
++  scope: string,
++  params: ListWorkItemsParams,
++): Promise<PaginatedResponse<WorkItem>> {
++  const { projectId, moduleId } = parseScope(scope);
++  return moduleId
++    ? client.modules.listWorkItemsInModule(workspace, projectId, moduleId, params)
++    : client.workItems.list(workspace, projectId, params);
++}
++
++// Individual issue and comment endpoints are project-wide. Check membership
++// against the module endpoint before allowing a module-scoped read.
++export async function assertInScope(
++  client: PlaneClient,
++  workspace: string,
++  scope: string,
++  itemId: string,
++): Promise<void> {
++  if (!parseScope(scope).moduleId) return;
++  for await (const items of pages((params) =>
++    listScopedWorkItems(client, workspace, scope, { ...params, fields: "id" }),
++  )) {
++    if (items.some((item) => item.id === itemId)) return;
++  }
++  throw new Error("The issue is outside this Plane module.");
++}
+Index: b/lib/t3code/apps/web/src/components/issue/IssueDetailPanel.tsx
+===================================================================
+--- a/lib/t3code/apps/web/src/components/issue/IssueDetailPanel.tsx
++++ b/lib/t3code/apps/web/src/components/issue/IssueDetailPanel.tsx
+@@ -690,7 +690,7 @@
+         <div className="px-4 pb-1">
+           <PullRequestDetailTitleRow className="h-7 gap-1 text-sm sm:text-xs">
+             <span className="min-w-0 truncate font-medium text-muted-foreground">
+-              {detail.scope}
++              {detail.tracker === "plane" ? tracker.providerName : detail.scope}
+             </span>
+             <InlineButton
+               className={cn("shrink-0 font-medium", currentState.toneClassName)}
+@@ -944,7 +944,7 @@
+                 <LinkedPullRequestRow
+                   key={`${link.repository}#${link.number}`}
+                   link={link}
+-                  scope={detail.scope}
++                  scope={detail.tracker === "plane" ? tracker.providerName : detail.scope}
+                   onSelect={
+                     onSelectPullRequest
+                       ? () =>
+Index: b/lib/t3code/apps/web/src/components/issue/IssueRow.tsx
+===================================================================
+--- a/lib/t3code/apps/web/src/components/issue/IssueRow.tsx
++++ b/lib/t3code/apps/web/src/components/issue/IssueRow.tsx
+@@ -107,7 +107,9 @@
+                   <span className="sr-only">{tracker.providerName}</span>
+                 </span>
+               ) : null}
+-              {showScope ? <span className="truncate">{entry.scope}</span> : null}
++              {showScope && entry.tracker !== "plane" ? (
++                <span className="truncate">{entry.scope}</span>
++              ) : null}
+               {environmentLabel ? <span className="truncate">{environmentLabel}</span> : null}
+               {entry.labels.length > 0 ? (
+                 <span className="hidden min-w-0 items-center gap-1 @xl/issue-row-meta:flex">
+Index: b/lib/t3code/apps/web/src/components/issue/issuePresentation.tsx
+===================================================================
+--- a/lib/t3code/apps/web/src/components/issue/issuePresentation.tsx
++++ b/lib/t3code/apps/web/src/components/issue/issuePresentation.tsx
+@@ -1,6 +1,12 @@
+ import type { IssueState, IssueTrackerKind } from "@t3tools/contracts";
+ import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+-import { CircleCheckIcon, CircleDotIcon, CircleSlashIcon, TicketIcon } from "lucide-react";
++import {
++  CircleCheckIcon,
++  CircleDotIcon,
++  CircleSlashIcon,
++  LayersIcon,
++  TicketIcon,
++} from "lucide-react";
+ 
+ import { cn } from "~/lib/utils";
+ import { JiraIcon, LinearIcon, type Icon } from "~/components/Icons";
+@@ -14,6 +20,7 @@
+ /** Name and mark per standalone tracker kind; one missing here falls back to its kind and a ticket. */
+ const STANDALONE_TRACKERS: Partial<Record<string, { providerName: string; Icon: Icon }>> = {
+   linear: { providerName: "Linear", Icon: LinearIcon },
++  plane: { providerName: "Plane", Icon: LayersIcon },
+   jira: { providerName: "Jira", Icon: JiraIcon },
+ };
+ 
+Index: b/lib/t3code/apps/web/src/components/settings/IssueTrackerSettings.tsx
+===================================================================
+--- a/lib/t3code/apps/web/src/components/settings/IssueTrackerSettings.tsx
++++ b/lib/t3code/apps/web/src/components/settings/IssueTrackerSettings.tsx
+@@ -11,7 +11,7 @@
+ } from "@t3tools/client-runtime/state/issue-trackers";
+ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+ import { T, useGT, useMessages } from "gt-react";
+-import { ChevronDownIcon, ExternalLinkIcon, PlusIcon, XIcon } from "lucide-react";
++import { ChevronDownIcon, ExternalLinkIcon, LayersIcon, PlusIcon, XIcon } from "lucide-react";
+ import { useState, type ElementType } from "react";
+ import type {
+   EnvironmentId,
+@@ -43,6 +43,7 @@
+ /** Web art per tracker kind; the server supplies everything else about a tracker. */
+ const TRACKER_ICONS: Partial<Record<string, TrackerIcon>> = {
+   jira: JiraIcon,
++  plane: LayersIcon,
+   linear: LinearIcon,
+ };
+ 
+@@ -362,12 +363,19 @@
+     <>
+       <SettingsRow
+         title={gt`Projects`}
+-        description={gt`Pick one or more ${{ tracker: tracker.displayName }} ${{ scope: tracker.scopeNoun }}s for each project. Their issues list beside the repository's own, and agents file new issues in the first one unless asked for another.`}
++        description={
++          tracker.tracker === "plane"
++            ? gt`Combine Plane projects and individual modules in one issue list. A whole project includes all its modules. Open an issue in Plane to edit it.`
++            : gt`Pick one or more ${{ tracker: tracker.displayName }} ${{ scope: tracker.scopeNoun }}s for each project. Their issues list beside the repository's own, and agents file new issues in the first one unless asked for another.`
++        }
+       />
+       {projects.map((project) => {
+         // A project bound to another tracker or account keeps that binding; this picker shows it unbound.
+         const value = bound(project.id);
+         const options = issueTrackerScopeOptions(tracker, value);
++        const selected = value.map(
++          (key) => tracker.scopes.find((scope) => scope.key === key)?.name ?? key,
++        );
+         return (
+           <SettingsRow
+             key={project.id}
+@@ -387,11 +395,9 @@
+                   <SelectValue>
+                     {value.length === 0
+                       ? gt`Not bound`
+-                      : value
+-                          .map(
+-                            (key) => tracker.scopes.find((scope) => scope.key === key)?.name ?? key,
+-                          )
+-                          .join(", ")}
++                      : tracker.tracker === "plane" && selected.length > 1
++                        ? gt`${{ count: selected.length }} selected`
++                        : selected.join(", ")}
+                   </SelectValue>
+                 </SelectTrigger>
+                 <SelectPopup>
+@@ -405,7 +411,8 @@
+                     >
+                       <span className="flex items-center gap-2">
+                         <CheckboxMark checked={value.includes(scope.key)} />
+-                        {scope.name} ({scope.key})
++                        {scope.name}
++                        {tracker.tracker !== "plane" && ` (${scope.key})`}
+                       </span>
+                     </SelectItem>
+                   ))}
+Index: b/lib/t3code/apps/web/src/components/settings/settingsSearch.ts
+===================================================================
+--- a/lib/t3code/apps/web/src/components/settings/settingsSearch.ts
++++ b/lib/t3code/apps/web/src/components/settings/settingsSearch.ts
+@@ -1408,7 +1408,7 @@
+     title: msg("Issue trackers"),
+     to: "/settings/source-control",
+     scope: "environment-defaults",
+-    searchTerms: [msg("linear jira issues tracker team api key connect bind project")],
++    searchTerms: [msg("linear jira plane issues tracker team api key connect bind project")],
+   },
+   {
+     id: "source-control",
+Index: b/lib/t3code/pnpm-lock.yaml
+===================================================================
+--- a/lib/t3code/pnpm-lock.yaml
++++ b/lib/t3code/pnpm-lock.yaml
+@@ -1131,6 +1131,9 @@
+       '@ff-labs/fff-node':
+         specifier: 0.11.0
+         version: 0.11.0(patch_hash=93f62a76399b435a76588b2bef237db0a1e85880c1ac0d0759c416e9cc579252)
++      '@makeplane/plane-node-sdk':
++        specifier: 0.3.2
++        version: 0.3.2(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
+       '@muse-code/sdk':
+         specifier: 1.4.6
+         version: 1.4.6(patch_hash=e77dbb28105a39fad317279d9f89343903dcdd4e7048dfc6733338cdb9c234f9)(@types/node@24.12.4)
+@@ -5407,6 +5410,10 @@
+       react-native:
+         optional: true
+ 
++  '@makeplane/plane-node-sdk@0.3.2':
++    resolution: {integrity: sha512-vNC+MGJMKJcKQT/bEt0do+knt/h3byecOTOW3OwLETeHWivs7K+xZ7Wek840v4C2tuUXZlGewb80sTbloNeCSA==}
++    engines: {node: '>=20.0.0'}
++
+   '@malept/cross-spawn-promise@2.0.0':
+     resolution: {integrity: sha512-1DpKU0Z5ThltBwjNySMC14g0CkbyhCaz9FkhxqNsZI6uAPJXFS8cMXlBKo26FJ8ZuW6S9GCMcR9IO5k2X5/9Fg==}
+     engines: {node: '>= 12.13.0'}
+@@ -9005,6 +9012,10 @@
+     resolution: {integrity: sha512-Xwrja8nx9e5o2N1my4DsKCeKpdrnACyr1wtbPxBDgGzKzKyE9kRtBFA8mWldI+RVlD7CBZNWY/wQ2+ydwOR6kQ==}
+     engines: {node: '>=14.0'}
+ 
++  agent-base@6.0.2:
++    resolution: {integrity: sha512-RZNwNclF7+MS/8bDg70amg32dyeZGZxiDuQmZxKLAlQjr3jGyLx+4Kkk58UO7D2QdgFIQCovuSuZESne6RG6XQ==}
++    engines: {node: '>= 6.0.0'}
++
+   agent-base@7.1.4:
+     resolution: {integrity: sha512-MnA+YT8fwfJPgBx3m60MNqakm30XOkyIoH1y6huTQvC0PwZG7ki8NacLBcrPbNoo8vEZy7Jpuk7+jMO+CUovTQ==}
+     engines: {node: '>= 14'}
+@@ -9241,6 +9252,9 @@
+   aws4fetch@1.0.20:
+     resolution: {integrity: sha512-/djoAN709iY65ETD6LKCtyyEI04XIBP5xVvfmNxsEP0uJB5tyaGBztSryRr4HqMStr9R06PisQE7m9zDTXKu6g==}
+ 
++  axios@1.20.0:
++    resolution: {integrity: sha512-r8aOh8j9cGKpgQAqpzrUHnSIc6a59Y3Xf/cv8sy1DrHCkZHzQGEuoq1tARk6qSyDdtQGSDgpb9kFlruzPvrgwg==}
++
+   axobject-query@4.1.0:
+     resolution: {integrity: sha512-qIj0G9wZbMGNLjLmg1PT6v2mE9AH2zlnADJD/2tC6E00hgmhUOfEB6greHPAfLRSufHqROIUTkw6E+M3lH0PTQ==}
+     engines: {node: '>= 0.4'}
+@@ -11155,6 +11169,15 @@
+     resolution: {integrity: sha512-vEZcHIlnKeN8JSVtYFczj8sWJfHIJOkz+YG00O/oul/Bete+t1ZhTi+O6JRRLFYvGW+yJkZ0YgL16iStnbkUqQ==}
+     engines: {node: '>=0.4.0'}
+ 
++  follow-redirects@1.16.3:
++    resolution: {integrity: sha512-toOSoqN6d51Wjf1aOFJYcoVv1aND9rj/CwjLU0Vz40oDuSpWDayCeKe4JpL5NL0WdFvoOOCI3BRo69HahjbR1A==}
++    engines: {node: '>=4.0'}
++    peerDependencies:
++      debug: '*'
++    peerDependenciesMeta:
++      debug:
++        optional: true
++
+   fontace@0.4.1:
+     resolution: {integrity: sha512-lDMvbAzSnHmbYMTEld5qdtvNH2/pWpICOqpean9IgC7vUbUJc3k+k5Dokp85CegamqQpFbXf0rAVkbzpyTA8aw==}
+ 
+@@ -11489,6 +11512,10 @@
+     resolution: {integrity: sha512-V+23sDMr12Wnz7iTcDeJr3O6AIxlnvT/bmaAAAP/Xda35C90p9599p0F1eHR/N1KILWSoWVAiOMFjBBXaXSMxg==}
+     engines: {node: '>=10.19.0'}
+ 
++  https-proxy-agent@5.0.1:
++    resolution: {integrity: sha512-dFcAjpTQFgoLMzC2VwU+C/CbS7uRL0lWmxDITmqm7C+7F0Odmj6s9l6alZc6AELXhrnggM2CeWSXHGOdX2YtwA==}
++    engines: {node: '>= 6'}
++
+   https-proxy-agent@7.0.6:
+     resolution: {integrity: sha512-vK9P5/iUfdl95AI+JVyUuIcVtd4ofvtrOr3HNtM2yxC9bnMbEdp3x01OhQNnjb8IJYi38VlTE3mBXwcfvywuSw==}
+     engines: {node: '>= 14'}
+@@ -13296,6 +13323,10 @@
+     resolution: {integrity: sha512-5nnx0yGyVUcY6t9RnWcARWtwT9F1D8O9rt08htPvnd49W1IgZtmLkhu9WfMzQj1cFxjHIO6connUNVW5k7AVyQ==}
+     engines: {node: '>= 0.10'}
+ 
++  proxy-from-env@2.1.0:
++    resolution: {integrity: sha512-cJ+oHTW1VAEa8cJslgmUZrc+sjRKgAKl3Zyse6+PV38hZe/V6Z14TbCuXcan9F9ghlz4QrFr2c92TNF82UkYHA==}
++    engines: {node: '>=10'}
++
+   pump@3.0.4:
+     resolution: {integrity: sha512-VS7sjc6KR7e1ukRFhQSY5LM2uBWAUPiOPa/A3mkKmiMwSmRFUITt0xuj+/lesgnCv+dPIEYlkzrcyXgquIHMcA==}
+ 
+@@ -17762,6 +17793,13 @@
+       react-dom: 19.3.0(react@19.3.0)
+       react-native: 0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1)
+ 
++  '@makeplane/plane-node-sdk@0.3.2(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)':
++    dependencies:
++      axios: 1.20.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
++    transitivePeerDependencies:
++      - debug
++      - supports-color
++
+   '@malept/cross-spawn-promise@2.0.0':
+     dependencies:
+       cross-spawn: 7.0.6
+@@ -20513,6 +20551,12 @@
+ 
+   adm-zip@0.6.1: {}
+ 
++  agent-base@6.0.2(supports-color@8.1.1):
++    dependencies:
++      debug: 4.4.3(supports-color@8.1.1)
++    transitivePeerDependencies:
++      - supports-color
++
+   agent-base@7.1.4: {}
+ 
+   agent-cli-detector@0.1.7: {}
+@@ -20830,6 +20874,16 @@
+ 
+   aws4fetch@1.0.20: {}
+ 
++  axios@1.20.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1):
++    dependencies:
++      follow-redirects: 1.16.3(debug@4.4.3(supports-color@8.1.1))
++      form-data: 4.0.6
++      https-proxy-agent: 5.0.1(supports-color@8.1.1)
++      proxy-from-env: 2.1.0
++    transitivePeerDependencies:
++      - debug
++      - supports-color
++
+   axobject-query@4.1.0: {}
+ 
+   babel-dead-code-elimination@1.0.12(supports-color@8.1.1):
+@@ -23334,6 +23388,10 @@
+     dependencies:
+       flow-estree: 0.331.0
+ 
++  follow-redirects@1.16.3(debug@4.4.3(supports-color@8.1.1)):
++    optionalDependencies:
++      debug: 4.4.3(supports-color@8.1.1)
++
+   fontace@0.4.1:
+     dependencies:
+       fontkitten: 1.0.3
+@@ -23869,6 +23927,13 @@
+       quick-lru: 5.1.1
+       resolve-alpn: 1.2.1
+ 
++  https-proxy-agent@5.0.1(supports-color@8.1.1):
++    dependencies:
++      agent-base: 6.0.2(supports-color@8.1.1)
++      debug: 4.4.3(supports-color@8.1.1)
++    transitivePeerDependencies:
++      - supports-color
++
+   https-proxy-agent@7.0.6(supports-color@8.1.1):
+     dependencies:
+       agent-base: 7.1.4
+@@ -26362,6 +26427,8 @@
+       forwarded: 0.2.0
+       ipaddr.js: 1.9.1
+ 
++  proxy-from-env@2.1.0: {}
++
+   pump@3.0.4:
+     dependencies:
+       end-of-stream: 1.4.5
+Index: b/lib/t3code/third-party-licenses.config.json
+===================================================================
+--- a/lib/t3code/third-party-licenses.config.json
++++ b/lib/t3code/third-party-licenses.config.json
+@@ -242,6 +242,24 @@
+   ],
+   "packageOverrides": [
+     {
++      "name": "agent-base",
++      "version": "6.0.2",
++      "sourceUrl": "https://github.com/TooTallNate/node-agent-base/blob/c4b8ea2e1a11bae023bb09b708050a50418204e9/README.md",
++      "generatedNotice": {
++        "licenseId": "MIT",
++        "copyrights": ["Copyright (c) 2013 Nathan Rajlich <nathan@tootallnate.net>"]
++      }
++    },
++    {
++      "name": "https-proxy-agent",
++      "version": "5.0.1",
++      "sourceUrl": "https://github.com/TooTallNate/node-https-proxy-agent/blob/d0d80cc0482f20495aa8595f802e1a9f3b1b3409/README.md",
++      "generatedNotice": {
++        "licenseId": "MIT",
++        "copyrights": ["Copyright (c) 2013 Nathan Rajlich <nathan@tootallnate.net>"]
++      }
++    },
++    {
+       "name": "entities",
+       "version": "8.1.0",
+       "license": "BSD-2-Clause",

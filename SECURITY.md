@@ -4,7 +4,7 @@
 Include the frontend release, server version, impact and minimal steps using
 example paths. Never attach credentials, pairing links, cookies or unredacted logs.
 
-This project maintains the web patches and packaging for its current release.
+This project maintains the web and server patches and packaging for its current release.
 For a problem reproduced in the unmodified client, follow the
 [upstream security policy](https://github.com/pingdotgg/t3code/security).
 
@@ -18,3 +18,7 @@ For a problem reproduced in the unmodified client, follow the
   credentials in static assets.
 - Pin the release and its reviewed SHA-256 digest in deployment configuration.
   Verify the digest before extracting the archive.
+
+- Enter a Plane API key only in the trusted server's tracker settings. Treat
+  access to the T3 environment as access to data available to that key. The
+  tracker makes GET requests only. Use least privilege for the account itself.
