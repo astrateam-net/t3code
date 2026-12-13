@@ -25,12 +25,17 @@ apply_series() {
 case ${1:-} in
   apply) apply_series ;;
   install)
+    apply_series
     (cd "$src" && pnpm install --frozen-lockfile --ignore-scripts)
     node "$web/node_modules/playwright/cli.js" install --only-shell chromium
     ;;
   test)
     apply_series
     (cd "$src" && pnpm exec effect-tsgo tsc --noEmit -p apps/web)
+    (cd "$src" && pnpm exec effect-tsgo tsc --ignoreConfig --strict --noUncheckedIndexedAccess \
+      --exactOptionalPropertyTypes --target esnext --module nodenext --noEmit --skipLibCheck \
+      --allowImportingTsExtensions apps/server/src/issue/plane/*.ts)
+    (cd "$src/apps/server" && pnpm exec vp test run src/issue/plane/ src/issue/IssueService.test.ts)
     (cd "$web" && pnpm exec vp test run coderEditors.test.ts OpenInPicker.browser.test.tsx)
     ;;
   build)
@@ -40,8 +45,40 @@ case ${1:-} in
     mkdir -p dist
     cp "$src/LICENSE" "$web/dist/LICENSE"
     file="t3code-web-$APP_VERSION.tar.gz"
-    COPYFILE_DISABLE=1 tar -czf "dist/$file" -C "$web/dist" .
+    # Let the installed upstream client supply production artwork to the proxy.
+    COPYFILE_DISABLE=1 tar -czf "dist/$file" \
+      --exclude='./favicon.ico' --exclude='./favicon-*.png' --exclude='./apple-touch-icon.png' \
+      --exclude='./icon-*.png' --exclude='./manifest.webmanifest' -C "$web/dist" .
     (cd dist && shasum -a 256 "$file" > SHA256SUMS)
     ;;
-  *) echo "Usage: $0 install|apply|test|build|pop" >&2; exit 2 ;;
+  server)
+    apply_series
+    [[ $(uname -sm) == "Linux x86_64" ]] || { echo "Requires Linux x64" >&2; exit 1; }
+    file="t3code-web-$APP_VERSION.tar.gz"
+    archive="astra-plane-$APP_VERSION-linux-x64.tar.gz"
+    test -s "dist/$file" || { echo "Run scripts/frontend build first" >&2; exit 1; }
+    (cd "$src" && pnpm exec node apps/server/scripts/cli.ts build-exe --verbose)
+    stage=$(mktemp -d)
+    trap 'rm -rf "$stage"' EXIT
+    install -m 755 "$src/apps/server/dist-exe/t3" "$stage/t3"
+    # Same Linux RUNPATH as scripts/build-cli-archive.ts. Use upstream's libatomic.
+    patchelf --set-rpath "\$ORIGIN/lib" "$stage/t3"
+    cp "$src/LICENSE" "$web/dist/third-party-licenses.json" "$stage/"
+    grep -Fq '@makeplane/plane-node-sdk' "$stage/third-party-licenses.json"
+    tar --mtime="@$(git -C "$src" log -1 --format=%ct)" --owner=0 --group=0 \
+      -czf "dist/$archive" -C "$stage" t3 LICENSE third-party-licenses.json
+
+    # Overlay the published payload exactly as the Coder module does, outside the
+    # source tree so no missing runtime dependency can resolve through pnpm.
+    base=https://github.com/pingdotgg/t3code/releases/download
+    curl -fsSL --retry 3 "$base/v$APP_VERSION/t3-$APP_VERSION-linux-x64.tar.gz" -o "$stage/upstream.tar.gz"
+    echo "f1ba7ef3a640126cfdffd328e2ddbc3d634aa251189889f10b2242a481d413ca  $stage/upstream.tar.gz" | sha256sum -c -
+    mkdir "$stage/runtime"
+    tar -xzf "$stage/upstream.tar.gz" --strip-components=1 -C "$stage/runtime"
+    tar -xzf "dist/$archive" -C "$stage/runtime"
+    "$stage/runtime/t3" --version | grep -F "$APP_VERSION"
+    node scripts/smoke-server.mjs "$stage/runtime"
+    (cd dist && shasum -a 256 "$file" "$archive" > SHA256SUMS)
+    ;;
+  *) echo "Usage: $0 install|apply|test|build|server|pop" >&2; exit 2 ;;
 esac
