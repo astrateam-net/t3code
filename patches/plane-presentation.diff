@@ -264,3 +264,55 @@ Index: b/lib/t3code/apps/web/src/components/settings/IssueTrackerSettings.tsx
    linear: LinearIcon,
  };
  
+Index: b/lib/t3code/apps/web/src/components/chat/ThreadDetailsIssueRows.tsx
+===================================================================
+--- a/lib/t3code/apps/web/src/components/chat/ThreadDetailsIssueRows.tsx
++++ b/lib/t3code/apps/web/src/components/chat/ThreadDetailsIssueRows.tsx
+@@ -15,6 +15,7 @@
+   issueStatePresentation,
+   issueTrackerPresentation,
+ } from "../issue/issuePresentation";
++import { displayIssueActor } from "../issue/issueActor";
+ import {
+   PULL_REQUEST_ROW_CLASS,
+   PULL_REQUEST_ROW_NUMBER_CLASS,
+@@ -95,7 +96,11 @@
+   const assigneeLabel = firstAssignee
+     ? gt`Assignees: ${{
+         names: new Intl.ListFormat(locale).format(
+-          assignedActors.map((assignee) => assignee.name || assignee.login),
++          assignedActors.map((assignee) =>
++            link.tracker === "plane"
++              ? displayIssueActor(link.tracker, assignee)?.login
++              : assignee.name || assignee.login,
++          ),
+         ),
+       }}`
+     : undefined;
+@@ -111,7 +116,7 @@
+         {assignedActors.slice(0, 3).map((assignee) => (
+           <PullRequestActorAvatar
+             key={assignee.login}
+-            actor={assignee}
++            actor={displayIssueActor(link.tracker, assignee)}
+             className="ring-1 ring-background"
+           />
+         ))}
+@@ -143,10 +148,15 @@
+         meta={
+           <>
+             {detail?.author ? (
+-              <PullRequestActorLabel actor={detail.author} tooltip={false} />
++              <PullRequestActorLabel
++                actor={displayIssueActor(link.tracker, detail.author)}
++                tooltip={false}
++              />
+             ) : null}
+             {trackerIcon}
+-            <span className="truncate">{link.scope}</span>
++            <span className="truncate">
++              {link.tracker === "plane" ? trackerPresentation.providerName : link.scope}
++            </span>
+           </>
+         }
+         updatedAt={detail?.updatedAt ?? link.linkedAt}
