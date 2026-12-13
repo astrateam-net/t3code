@@ -1,7 +1,7 @@
 # Security policy
 
-[Report a vulnerability privately](https://github.com/astrateam-net/t3code-frontend/security/advisories/new).
-Include the frontend release, server version, impact and minimal steps using
+[Report a vulnerability privately](https://github.com/astrateam-net/t3code/security/advisories/new).
+Include the AstraTeam release, server version, impact and minimal steps using
 example paths. Never attach credentials, pairing links, cookies or unredacted logs.
 
 This project maintains the web and server patches and packaging for its current release.

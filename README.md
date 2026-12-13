@@ -2,8 +2,8 @@
 
 Unofficial extensions for T3 Code. This project is independent of T3 Tools, Inc.
 
-[![Frontend](https://github.com/astrateam-net/t3code-frontend/actions/workflows/frontend.yml/badge.svg?branch=main)](https://github.com/astrateam-net/t3code-frontend/actions/workflows/frontend.yml)
-[![Release](https://img.shields.io/github/v/release/astrateam-net/t3code-frontend)](https://github.com/astrateam-net/t3code-frontend/releases/latest)
+[![Web and server](https://github.com/astrateam-net/t3code/actions/workflows/frontend.yml/badge.svg?branch=main)](https://github.com/astrateam-net/t3code/actions/workflows/frontend.yml)
+[![Release](https://img.shields.io/github/v/release/astrateam-net/t3code)](https://github.com/astrateam-net/t3code/releases/latest)
 
 Open the active T3 Code project or file in a sibling Coder editor with one click
 or your favorite editor shortcut. AstraTeam maintains this Quilt series over
@@ -47,20 +47,22 @@ and `vscode-web`. The client preserves the proxy suffix and port and passes
 the absolute path as a single encoded folder or file parameter. Other connected
 environments, direct LAN access and desktop retain their own editor behavior.
 
-## Download the original web-only release
+## Download
 
-For T3 Code v0.1.16, download the [matching web bundle](https://github.com/astrateam-net/t3code-frontend/releases/tag/v0.1.16-at.1)
-and verify it before extracting into an empty directory.
+The [AstraTeam release](https://github.com/astrateam-net/t3code/releases/tag/v0.1.16-at.2)
+targets T3 Code v0.1.16. Download into an empty directory and verify both archives.
 
 ```sh
-base=https://github.com/astrateam-net/t3code-frontend/releases/download/v0.1.16-at.1
-file=t3code-web-0.1.16.tar.gz
-curl -fsSLO "$base/$file"
-echo "cf746f7ebe0fd500bc2f360d1d846e5534a43058ed07d58d474b05ae1b2a652f  $file" | shasum -a 256 -c -
+base=https://github.com/astrateam-net/t3code/releases/download/v0.1.16-at.2
+for file in SHA256SUMS t3code-web-0.1.16.tar.gz astra-plane-0.1.16-linux-x64.tar.gz; do
+  curl -fsSLO "$base/$file" || exit 1
+done
+shasum -a 256 -c SHA256SUMS
 ```
 
-The bundle contains static assets only. See [Deployment boundary](#deployment-boundary)
-before switching your Coder tile.
+The web bundle uses the installed server's production icons. The optional
+Linux x64 executable needs the matching upstream runtime and libraries.
+See [Deployment boundary](#deployment-boundary) before switching your Coder tile.
 
 ## Build
 

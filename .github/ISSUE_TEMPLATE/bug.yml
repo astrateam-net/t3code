@@ -7,7 +7,7 @@ body:
   - type: input
     id: versions
     attributes:
-      label: Frontend release and T3 server version
+      label: AstraTeam release and T3 server version
       placeholder: v0.1.16-at.1 and v0.1.16
     validations:
       required: true

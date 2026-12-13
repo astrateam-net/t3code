@@ -1,4 +1,4 @@
-name: Frontend
+name: Web and server
 on:
   pull_request:
   push:
