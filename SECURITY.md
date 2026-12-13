@@ -1,0 +1,20 @@
+# Security policy
+
+[Report a vulnerability privately](https://github.com/astrateam-net/t3code-frontend/security/advisories/new).
+Include the frontend release, server version, impact and minimal steps using
+example paths. Never attach credentials, pairing links, cookies or unredacted logs.
+
+This project maintains the web patches and packaging for its current release.
+For a problem reproduced in the unmodified client, follow the
+[upstream security policy](https://github.com/pingdotgg/t3code/security).
+
+## Deployment
+
+- Use an owner-only Coder app for T3 and both editor destinations. Each app must
+  enforce authentication independently. A matching hostname only enables the UI.
+- Opening a file or folder sends its absolute path to the sibling editor in the
+  query string. Consider who can read browser history and proxy access logs.
+- Keep the stock server's authentication and pairing routes. Never embed
+  credentials in static assets.
+- Pin the release and its reviewed SHA-256 digest in deployment configuration.
+  Verify the digest before extracting the archive.

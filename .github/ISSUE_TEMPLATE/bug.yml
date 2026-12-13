@@ -1,0 +1,26 @@
+name: Bug report
+description: Report a picker, build or deployment problem.
+body:
+  - type: markdown
+    attributes:
+      value: Omit credentials, pairing links, private hostnames and real project paths.
+  - type: input
+    id: versions
+    attributes:
+      label: Frontend release and T3 server version
+      placeholder: v0.1.16-at.1 and v0.1.16
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the browser, operating system, editor and whether the thread panel was visible.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
