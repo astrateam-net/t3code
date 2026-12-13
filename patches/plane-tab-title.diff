@@ -1,0 +1,207 @@
+Index: b/lib/t3code/apps/web/src/components/RightPanelTabs.browser.test.tsx
+===================================================================
+--- a/lib/t3code/apps/web/src/components/RightPanelTabs.browser.test.tsx
++++ b/lib/t3code/apps/web/src/components/RightPanelTabs.browser.test.tsx
+@@ -19,6 +19,21 @@
+   readLocalApi: () => ({ contextMenu: { show: showContextMenu } }) as never,
+ }));
+ 
++vi.mock(import("~/state/issues"), async (original) => {
++  const { Atom, AsyncResult } = await import("effect/reactivity");
++  const actual = await original();
++  const detail = Atom.make(
++    AsyncResult.success({
++      displayKey: "OPS-42",
++      state: { category: "open", name: "Open" },
++    }),
++  );
++  return {
++    ...actual,
++    issueEnvironment: { ...actual.issueEnvironment, detail: (() => detail) as never },
++  };
++});
++
+ const BROWSER_SURFACE: RightPanelSurface = {
+   id: "browser:tab-1",
+   kind: "preview",
+@@ -26,7 +41,10 @@
+ };
+ const DIFF_SURFACE: RightPanelSurface = { id: "diff", kind: "diff" };
+ 
+-function panel(activeSurface: RightPanelSurface) {
++function panel(
++  activeSurface: RightPanelSurface,
++  surfaces: RightPanelSurface[] = [BROWSER_SURFACE, DIFF_SURFACE],
++) {
+   const noop = () => {};
+   const props: RightPanelTabsProps = {
+     mode: "inline",
+@@ -39,7 +57,7 @@
+       isWeb: true,
+       isDesktop: false,
+     }),
+-    surfaces: [BROWSER_SURFACE, DIFF_SURFACE],
++    surfaces,
+     environmentId: EnvironmentId.make("environment-local"),
+     activeSurfaceId: activeSurface.id,
+     pendingSurfaceIds: new Set(),
+@@ -101,6 +119,22 @@
+ 
+ const STAYS_PUT = { focusMoved: false, routerMoved: false };
+ 
++it("shows a Plane issue's public key in the tab instead of its storage UUID", async () => {
++  const key = "12345678-1234-4123-a123-123456789012";
++  const issue: RightPanelSurface = {
++    id: `issue:${key}`,
++    kind: "issue",
++    projectId: "local-project",
++    tracker: "plane",
++    scope: "12345678-1234-4123-a123-123456789099",
++    key,
++  };
++  await using screen = await render(panel(issue, [issue]));
++  const tabStrip = screen.container.querySelector("[data-right-panel-tabbar]")!;
++  expect(tabStrip.textContent).toContain("OPS-42");
++  expect(tabStrip.textContent).not.toContain(key);
++});
++
+ describe("right panel thumb buttons", () => {
+   it("go back and forward in the active browser tab instead of the app router", async () => {
+     const actions: string[] = [];
+Index: b/lib/t3code/apps/web/src/components/RightPanelTabs.tsx
+===================================================================
+--- a/lib/t3code/apps/web/src/components/RightPanelTabs.tsx
++++ b/lib/t3code/apps/web/src/components/RightPanelTabs.tsx
+@@ -24,6 +24,7 @@
+ import type {
+   ContextMenuItem,
+   EnvironmentId,
++  IssueState,
+   IssueTrackerKind,
+   PreviewSessionSnapshot,
+   ProjectId,
+@@ -685,6 +686,7 @@
+     case "subagents":
+       return resolve(msg("Subagents"));
+     case "issue":
++      if (surface.tracker === "plane") return resolve(msg("Issue"));
+       // A git host numbers its issues; a tracker with keys of its own, such as Linear, names them.
+       return /^\d+$/.test(surface.key) ? `#${surface.key}` : surface.key;
+     case "device":
+@@ -743,6 +745,7 @@
+ 
+ function SurfaceIcon({
+   surface,
++  issueState,
+   previewUrl,
+   previewCapturedUrl,
+   theme,
+@@ -751,6 +754,7 @@
+   subagentsStatus,
+ }: {
+   surface: RightPanelSurface;
++  issueState: IssueState | undefined;
+   previewUrl: string | null;
+   previewCapturedUrl: string | null;
+   theme: "light" | "dark";
+@@ -802,7 +806,7 @@
+         </>
+       );
+     case "issue":
+-      return <IssueSurfaceIcon surface={surface} environmentId={environmentId} />;
++      return <IssueSurfaceIcon state={issueState} />;
+     case "thread":
+       return <SideChatTabIcon environmentId={environmentId} threadId={surface.threadId} />;
+     case "linked-thread":
+@@ -885,18 +889,17 @@
+   return newest;
+ }
+ 
+-/** The issue's own state mark, from the detail its panel already reads; a plain dot until then. */
+-function IssueSurfaceIcon({
+-  surface,
+-  environmentId,
+-}: {
+-  surface: Extract<RightPanelSurface, { kind: "issue" }>;
+-  environmentId: EnvironmentId | null;
+-}) {
++/** The panel's cached detail supplies both the icon and the tracker's public issue key. */
++function useIssueSurfaceDetail(
++  surface: RightPanelSurface | undefined,
++  environmentId: EnvironmentId | null,
++) {
+   const resolvedEnvironmentId =
+-    (surface.environmentId as EnvironmentId | undefined) ?? environmentId;
+-  const detail = useEnvironmentQuery(
+-    resolvedEnvironmentId === null
++    surface?.kind === "issue"
++      ? ((surface.environmentId as EnvironmentId | undefined) ?? environmentId)
++      : null;
++  return useEnvironmentQuery(
++    surface?.kind !== "issue" || resolvedEnvironmentId === null
+       ? null
+       : issueEnvironment.detail({
+           environmentId: resolvedEnvironmentId,
+@@ -909,8 +912,11 @@
+           },
+         }),
+   ).data;
+-  if (detail === null) return <CircleDotIcon className="size-3 shrink-0" />;
+-  const presentation = issueStatePresentation(detail.state);
++}
++
++function IssueSurfaceIcon({ state }: { state: IssueState | undefined }) {
++  if (!state) return <CircleDotIcon className="size-3 shrink-0" />;
++  const presentation = issueStatePresentation(state);
+   return (
+     <presentation.Icon
+       role="img"
+@@ -1130,9 +1136,10 @@
+       ? scopeThreadRef(props.environmentId, surface.threadId)
+       : null,
+   );
++  const issueDetail = useIssueSurfaceDetail(surface, props.environmentId);
+   const title =
+     sideChatShell === null
+-      ? props.title
++      ? (issueDetail?.displayKey ?? props.title)
+       : sideChatShell.lineage.sideChat === true
+         ? sideChatShell.title
+         : formatSubagentDisplayTitle(sideChatShell.title);
+@@ -1153,6 +1160,7 @@
+       <PanelTabCloseButton label={gt`Close ${{ title }}`} onClick={() => onClose(surface)}>
+         <SurfaceIcon
+           surface={surface}
++          issueState={issueDetail?.state}
+           previewUrl={props.previewUrl}
+           previewCapturedUrl={props.previewCapturedUrl}
+           theme={props.theme}
+@@ -1297,6 +1305,7 @@
+   const gt = useGT();
+   const messages = useMessages();
+   const focusedSurface = props.surfaces.find((surface) => surface.id === props.activeSurfaceId);
++  const focusedIssue = useIssueSurfaceDetail(focusedSurface, props.environmentId);
+   const ownsDesktopTitleBar = isElectron && props.mode === "inline";
+   const browserProfiles = useBrowserDefaults().profiles;
+   const { resolvedTheme } = useTheme();
+@@ -1721,12 +1730,14 @@
+       workspaceLabel={
+         focusedSurface
+           ? gt`Workspace panel: ${{
+-              title: surfaceTitle(
+-                focusedSurface,
+-                props.previewSessions,
+-                props.terminalLabelsById,
+-                messages,
+-              ),
++              title:
++                focusedIssue?.displayKey ??
++                surfaceTitle(
++                  focusedSurface,
++                  props.previewSessions,
++                  props.terminalLabelsById,
++                  messages,
++                ),
+             }}`
+           : gt`Workspace panel`
+       }

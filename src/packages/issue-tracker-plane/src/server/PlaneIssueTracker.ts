@@ -1,10 +1,11 @@
-import type { State, WorkItemBase } from "@makeplane/plane-node-sdk";
+import type { State, User, WorkItemBase } from "@makeplane/plane-node-sdk";
 import type { IssueActor, IssueState } from "@t3tools/contracts";
 import type {
   StandaloneIssueTrackerApi,
   TrackerIssueSummary,
 } from "@t3tools/source-control-core/server/IssueTracker";
 import * as DateTime from "effect/DateTime";
+import { toMarkdown } from "./markdown.ts";
 import {
   account,
   type Connection,
@@ -56,10 +57,17 @@ async function metadata({ client, workspace, site }: Connection, project: string
     collect((params) => client.labels.list(workspace, project, params)),
   ]);
   const byId = new Map(members.map((member) => [member.id, member]));
-  const actor = (id: string) => toActor(byId.get(id));
+  // Plane may expand a user in detail responses even when the list uses IDs.
+  const actor = (user: string | User) => {
+    if (typeof user === "string") return toActor(byId.get(user));
+    const member = user.id ? byId.get(user.id) : undefined;
+    return toActor(member ? { ...member, ...user } : user);
+  };
+  const refId = (value: string | { id: string }) => (typeof value === "string" ? value : value.id);
   function summary(item: WorkItemBase): TrackerIssueSummary {
     if (!uuid.test(item.id) || item.project !== project) throw new Error("Invalid Plane item");
-    const current = states.find((s) => s.id === item.state);
+    const current = states.find((s) => item.state && s.id === refId(item.state));
+    const labelIds = new Set(item.labels?.map(refId));
     return {
       key: item.id,
       displayKey: `${info.identifier || info.name}-${item.sequence_id}`,
@@ -77,7 +85,7 @@ async function metadata({ client, workspace, site }: Connection, project: string
           ? { category: "closed", name: "Completed" }
           : { category: "open", name: "Open" },
       labels: labels
-        .filter((label) => item.labels?.includes(label.id))
+        .filter((label) => labelIds.has(label.id))
         .map((label) => ({ name: label.name, color: label.color ?? null })),
       assignees: (item.assignees ?? []).map(actor),
       commentCount:
@@ -95,31 +103,36 @@ async function metadata({ client, workspace, site }: Connection, project: string
 }
 
 async function comments(
-  { client, workspace }: Connection,
+  connection: Connection,
   project: string,
   key: string,
   actor: (id: string) => IssueActor,
   cursor?: string,
 ) {
+  const { client, workspace } = connection;
   const params = { limit: 50, per_page: 50, order_by: "-created_at", cursor };
   const page = await client.workItems.comments.list(workspace, project, key, params);
   return {
-    comments: page.results
-      .flatMap((c) => {
-        const id = c.actor || c.created_by;
-        return !c.created_at || c.deleted_at
-          ? []
-          : [
-              {
-                id: c.id,
-                author: id ? actor(id) : null,
-                body: c.comment_stripped ?? "",
-                createdAt: DateTime.formatIso(DateTime.makeUnsafe(c.created_at)),
-                url: null,
-                internal: c.access === "INTERNAL",
-              },
-            ];
-      })
+    comments: (
+      await Promise.all(
+        page.results.map(async (c) => {
+          const id = c.actor || c.created_by;
+          return !c.created_at || c.deleted_at
+            ? []
+            : [
+                {
+                  id: c.id,
+                  author: id ? actor(id) : null,
+                  body: await toMarkdown(c.comment_html, c.comment_stripped, connection),
+                  createdAt: DateTime.formatIso(DateTime.makeUnsafe(c.created_at)),
+                  url: null,
+                  internal: c.access === "INTERNAL",
+                },
+              ];
+        }),
+      )
+    )
+      .flat()
       .reverse(),
     nextCursor: next(page, cursor),
     total: page.total_count,
@@ -205,7 +218,7 @@ export function make(request: Request): StandaloneIssueTrackerApi {
         const page = await comments(connection, projectId, key, meta.actor).catch(() => null);
         return {
           ...summary,
-          body: item.description_stripped ?? "",
+          body: await toMarkdown(item.description_html, item.description_stripped, connection),
           viewer: toActor(viewer).login,
           commentAudiences: true,
           viewerPermissions: {

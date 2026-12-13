@@ -24,3 +24,5 @@ For a problem reproduced in the unmodified client, follow the
   tracker can now make changes using existing project credentials. Review
   existing keys before upgrading. Use a least-privilege account and restrict
   agent write access. Select Plane before entering private PQL expressions.
+- Embedded Plane images may use temporary signed URLs. Treat rendered
+  Markdown containing these links as private workspace data.

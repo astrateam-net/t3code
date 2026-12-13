@@ -112,6 +112,7 @@ function connect(credential: IssueTrackerCredential) {
   const transport = new PlaneTransport(client.config);
   const get = transport.get.bind(transport);
   for (const resource of [
+    client.workspace,
     client.projects,
     client.modules,
     client.users,

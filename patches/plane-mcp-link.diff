@@ -1,0 +1,102 @@
+Index: b/lib/t3code/apps/server/src/mcp/toolkits/issues/handlers.test.ts
+===================================================================
+--- a/lib/t3code/apps/server/src/mcp/toolkits/issues/handlers.test.ts
++++ b/lib/t3code/apps/server/src/mcp/toolkits/issues/handlers.test.ts
+@@ -10,6 +10,9 @@
+   SourceControlProviderKind,
+ } from "@t3tools/contracts";
+ import { describe, expect, it } from "@effect/vitest";
++import * as PlaneDriver from "@t3tools/issue-tracker-plane/server/driver";
++import { IssueTrackerHost } from "@t3tools/source-control-core/server/IssueTrackerHost";
++import { vi } from "vite-plus/test";
+ import {
+   IssueTrackerError,
+   type StandaloneIssueTrackerApi,
+@@ -279,6 +282,87 @@
+     }),
+   );
+ 
++  it.effect("links a Plane URL to the invoking thread by UUID with its project issue number", () =>
++    Effect.gen(function* () {
++      const baseUrl = "https://plane.example.org";
++      const scope = "2e480235-0407-4e16-97b8-498e3b4c4184";
++      const key = "41b29dbb-05bd-4eb6-84d8-c6895a2a3023";
++      const url = `${baseUrl}/business/projects/${scope}/issues/${key}`;
++      const title = "Review quotations";
++      const projectPath = `/api/v1/workspaces/business/projects/${scope}/`;
++      using http = vi.spyOn(globalThis, "fetch").mockImplementation(async (request, init) => {
++        const { origin, pathname } = new URL(String(request));
++        expect(origin).toBe(baseUrl);
++        expect(init?.method).toBe("GET");
++        switch (pathname) {
++          case "/api/v1/users/me/":
++            return Response.json({ id: "buyer", display_name: "Ari" });
++          case projectPath:
++            return Response.json({ id: scope, identifier: "OPS" });
++          case projectPath + "project-members/":
++            return Response.json([]);
++          case projectPath + "states/":
++          case projectPath + "labels/":
++          case projectPath + `work-items/${key}/comments/`:
++            return Response.json({ results: [], next_page_results: false, total_count: 0 });
++          case projectPath + `work-items/${key}/`:
++            return Response.json({
++              id: key,
++              project: scope,
++              sequence_id: 42,
++              name: title,
++              created_at: detail.createdAt,
++              updated_at: detail.updatedAt,
++            });
++          default:
++            return new Response(null, { status: 404 });
++        }
++      });
++      const plane = yield* PlaneDriver.make.pipe(
++        Effect.provideService(IssueTrackerHost, {
++          credentials: {
++            get: () =>
++              Effect.succeedSome({
++                fields: { baseUrl, workspace: "business" },
++                token: "test-only",
++              }),
++          },
++        }),
++      );
++      const tracker = plane.kind;
++      const issueLayer = IssueService.layer.pipe(
++        Layer.provide(
++          Layer.mergeAll(
++            projectLayer,
++            Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({}),
++            Layer.mock(IssueTrackerBindings.IssueTrackerBindingsRepository)({
++              list: () => Effect.succeed(new Map([[PROJECT_ID, { tracker, scope }]])),
++            }),
++            Layer.succeed(
++              IssueTrackerRegistry.IssueTrackerRegistry,
++              IssueTrackerRegistry.fromTrackers([plane]),
++            ),
++          ),
++        ),
++      );
++      const harness = yield* makeHarness([], issueLayer);
++      const ref = { projectId: PROJECT_ID, tracker, host: "plane", scope, key };
++      expect(yield* harness.call("link_issue", { url })).toEqual({
++        ...ref,
++        url,
++        alreadyLinked: false,
++      });
++      expect(yield* Ref.get(harness.links)).toEqual([
++        { threadId: THREAD_ID, ref, url, displayKey: "OPS-42", title, source: "agent" },
++      ]);
++      expect(
++        http.mock.calls.filter(
++          ([request]) => new URL(String(request)).pathname === projectPath + `work-items/${key}/`,
++        ),
++      ).toHaveLength(1);
++    }),
++  );
++
+   it.effect("files an issue in the bound Linear team an agent names", () =>
+     Effect.gen(function* () {
+       const tracker = IssueTrackerKind.make("linear");

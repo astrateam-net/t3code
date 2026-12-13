@@ -1,4 +1,5 @@
 import type { StandaloneIssueTrackerApi } from "@t3tools/source-control-core/server/IssueTracker";
+import { needsPlaneEditor, toPlaneHtml } from "./markdown.ts";
 
 import {
   type Connection,
@@ -21,12 +22,6 @@ function projectFor(operation: string, scope: string) {
     throw failure(operation, "failed", "To change Plane issues, bind the project in Settings.");
   }
   return projectId;
-}
-
-// HTML is Plane's storage format. User and agent text is never trusted markup.
-function paragraph(body: string) {
-  const text = body.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-  return `<p>${text.replace(/\r\n?|\n/g, "<br>")}</p>`;
 }
 
 async function currentIssue(
@@ -134,7 +129,7 @@ export function makeWrites(request: Request): Writes {
         }
         const item = await client.workItems.create(workspace, project, {
           name: input.title,
-          ...(input.body ? { description_html: paragraph(input.body) } : {}),
+          ...(input.body ? { description_html: toPlaneHtml(input.body) } : {}),
           ...(fields.labels?.length ? { labels: fields.labels } : {}),
           ...(fields.assignees?.length ? { assignees: fields.assignees } : {}),
         });
@@ -159,11 +154,7 @@ export function makeWrites(request: Request): Writes {
     update: (input) =>
       request("update", async (connection) => {
         const item = await currentIssue(connection, "update", input);
-        // Stripped text cannot round-trip embedded files, mentions or formatting.
-        if (
-          input.body !== undefined &&
-          /</.test((item.description_html ?? "").replace(/<\/?p>|<br\s*\/?>/gi, ""))
-        ) {
+        if (input.body !== undefined && needsPlaneEditor(item.description_html ?? "")) {
           throw failure(
             "update",
             "failed",
@@ -173,7 +164,7 @@ export function makeWrites(request: Request): Writes {
         const fields = await selections(connection, item.project, "update", input);
         await connection.client.workItems.update(connection.workspace, item.project, item.id, {
           ...(input.title === undefined ? {} : { name: input.title }),
-          ...(input.body === undefined ? {} : { description_html: paragraph(input.body) }),
+          ...(input.body === undefined ? {} : { description_html: toPlaneHtml(input.body) }),
           ...fields,
         });
       }),
@@ -186,7 +177,7 @@ export function makeWrites(request: Request): Writes {
           item.project,
           item.id,
           {
-            comment_html: paragraph(input.body),
+            comment_html: toPlaneHtml(input.body),
             access: input.audience === "public" ? "EXTERNAL" : "INTERNAL",
           },
         );
