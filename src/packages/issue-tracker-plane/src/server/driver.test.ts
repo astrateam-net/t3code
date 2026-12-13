@@ -88,7 +88,7 @@ describe("Plane issue tracker", () => {
           if (path.endsWith(`/${key}/`))
             return Response.json({
               ...item,
-              description_html: `<h2>Quotes</h2><ul><li><a href="/bid">Review</a></li></ul><image-component src="${moduleId}"></image-component>`,
+              description_html: `<h2>Quotes</h2><ul><li><a href="/bid">Review</a><strong><span><br></span></strong>Next</li></ul><div data-type="horizontalRule"><div></div></div><p><code>?</code></p><image-component src="${moduleId}"></image-component>`,
               assignees: [{ id: "guest", display_name: "Guest buyer" }, { id: "buyer" }],
               labels: [{ id: "label", name: "Budget" }],
               state: { id: "review" },
@@ -156,6 +156,9 @@ describe("Plane issue tracker", () => {
           viewerPermissions: { edit: false, comment: false },
         });
         expect(detail.body).toContain("[Review](https://plane.example.org/bid)");
+        expect(detail.body).toContain("***");
+        expect(detail.body).toContain("`?`");
+        expect(detail.body).not.toContain("&#xA;");
         expect(detail.body).toContain("![](https://assets.example.org/pic.png)");
         expect(api.parseIssueUrl(new URL(detail.url))).toEqual({
           host: "plane",

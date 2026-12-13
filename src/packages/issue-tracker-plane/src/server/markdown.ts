@@ -48,6 +48,21 @@ export async function toMarkdown(
 ) {
   if (!html) return plain ?? "";
   const tree = read.parse(html);
+  // Plane serializes dividers as custom blocks and may wrap a hard break
+  // in an otherwise empty mark. Neither maps to emphasis in Markdown.
+  visit(tree, "element", (node) => {
+    if (node.tagName === "div" && node.properties.dataType === "horizontalRule") {
+      node.tagName = "hr";
+      node.children = [];
+    }
+    if (node.tagName === "u") node.tagName = "span";
+    if (["strong", "em", "b", "i"].includes(node.tagName)) {
+      let child = node.children.length === 1 ? node.children[0] : undefined;
+      while (child?.type === "element" && child.tagName === "span" && child.children.length === 1)
+        child = child.children[0];
+      if (child?.type === "element" && child.tagName === "br") node.tagName = "span";
+    }
+  });
   const images: Element[] = [];
   visit(tree, "element", (node) => {
     if (node.tagName === "image-component" || node.tagName === "img") images.push(node);
