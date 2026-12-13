@@ -129,6 +129,7 @@ function connect(credential: IssueTrackerCredential) {
     client.states,
     client.workItems,
     client.workItems.comments,
+    client.workItems.activities,
   ]) {
     Object.assign(resource, {
       get,

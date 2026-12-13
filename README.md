@@ -31,6 +31,9 @@ the query and selected filters before pagination.
 
 T3 can create issues, change titles and Markdown descriptions, update states,
 manage labels and assignees, and post comments. Comments stay within the project.
+Activity combines comments with state changes, closures, reopenings, title edits,
+label changes and assignments from the latest 100 Plane activity records.
+Description edits are omitted. If history is unavailable, comments remain visible.
 T3 renders Plane descriptions and comments as Markdown. Edit content with
 native attachments or mentions in Plane to preserve it. Refresh the issue
 if a temporary image URL has expired. Agent writes require
@@ -61,11 +64,11 @@ environments, direct LAN access and desktop retain their own editor behavior.
 
 ## Download
 
-The [AstraTeam release](https://github.com/astrateam-net/t3code/releases/tag/v0.1.16-at.6)
+The [AstraTeam release](https://github.com/astrateam-net/t3code/releases/tag/v0.1.16-at.7)
 targets T3 Code v0.1.16. Download into an empty directory and verify both archives.
 
 ```sh
-base=https://github.com/astrateam-net/t3code/releases/download/v0.1.16-at.6
+base=https://github.com/astrateam-net/t3code/releases/download/v0.1.16-at.7
 for file in SHA256SUMS t3code-web-0.1.16.tar.gz astra-plane-0.1.16-linux-x64.tar.gz; do
   curl -fsSLO "$base/$file" || exit 1
 done
