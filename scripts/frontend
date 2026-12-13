@@ -9,6 +9,7 @@ export T3CODE_DESKTOP_UPDATE_REPOSITORY=pingdotgg/t3code T3CODE_WEB_SOURCEMAP=0
 unset VITE_HTTP_URL VITE_WS_URL
 
 if [[ ${1:-} == pop ]]; then
+  scripts/overlay.mjs pop
   exec quilt pop -a
 fi
 if [[ $(git rev-parse ":$src") != "$(git -C "$src" rev-parse HEAD)" ]]; then
@@ -21,6 +22,7 @@ apply_series() {
     quilt push -a
   fi
   diff -u <(quilt series) <(quilt applied)
+  scripts/overlay.mjs apply
 }
 case ${1:-} in
   apply) apply_series ;;
@@ -32,10 +34,9 @@ case ${1:-} in
   test)
     apply_series
     (cd "$src" && pnpm exec effect-tsgo tsc --noEmit -p apps/web)
-    (cd "$src" && pnpm exec effect-tsgo tsc --ignoreConfig --strict --noUncheckedIndexedAccess \
-      --exactOptionalPropertyTypes --target esnext --module nodenext --noEmit --skipLibCheck \
-      --allowImportingTsExtensions apps/server/src/issue/plane/*.ts)
-    (cd "$src/apps/server" && pnpm exec vp test run src/issue/plane/ src/issue/IssueService.test.ts)
+    (cd "$src" && pnpm exec effect-tsgo tsc --noEmit -p packages/issue-tracker-plane)
+    (cd "$src/packages/issue-tracker-plane" && pnpm test)
+    (cd "$src/apps/server" && pnpm exec vp test run src/issue/IssueService.test.ts)
     (cd "$web" && pnpm exec vp test run coderEditors.test.ts OpenInPicker.browser.test.tsx)
     ;;
   build)

@@ -196,70 +196,6 @@ Index: b/lib/t3code/apps/web/src/components/chat/OpenInPickerShortcut.ts
      enabled,
      environmentId,
      keybindings,
-Index: b/lib/t3code/apps/web/src/components/chat/coderEditors.test.ts
-===================================================================
---- /dev/null
-+++ b/lib/t3code/apps/web/src/components/chat/coderEditors.test.ts
-@@ -0,0 +1,29 @@
-+import { describe, expect, it } from "vite-plus/test";
-+import { editorTargets } from "./coderEditorTargets";
-+
-+describe("Coder browser editor links", () => {
-+  const origin = "https://t3code--my-workspace--ceo.mrk.dev.example.com:8443";
-+  it.each([true, false])("preserves the proxy and exact path (file=%s)", (file) => {
-+    const path = "/home/user/work trees/a+b%#&?/тест:3";
-+    const targets = editorTargets(origin, path, file);
-+    expect(targets.map((target) => target.slug)).toEqual(["code-server", "vscode-web"]);
-+    for (const { href, slug } of targets) {
-+      const url = new URL(href);
-+      expect(url.origin).toBe(origin.replace("t3code", slug));
-+      expect([...url.searchParams]).toEqual([[file ? "file" : "folder", path]]);
-+      expect(url.hash).toBe("");
-+    }
-+  });
-+  it("keeps other origins and non-absolute paths unchanged", () => {
-+    for (const url of [
-+      "null",
-+      "t3code://app",
-+      "http://localhost:13773",
-+      "https://t3code.example.com",
-+    ]) {
-+      expect(editorTargets(url, "/work")).toEqual([]);
-+    }
-+    expect(editorTargets(origin, "../relative")).toEqual([]);
-+    expect(editorTargets(origin, null)).toEqual([]);
-+  });
-+});
-Index: b/lib/t3code/apps/web/src/components/chat/coderEditors.ts
-===================================================================
---- /dev/null
-+++ b/lib/t3code/apps/web/src/components/chat/coderEditors.ts
-@@ -0,0 +1,25 @@
-+import type { EnvironmentId } from "@t3tools/contracts";
-+import * as Schema from "effect/Schema";
-+import { useLocalStorage } from "../../hooks/useLocalStorage";
-+import { useOwnerWindow } from "../../lib/ownerWindow";
-+import { usePrimaryEnvironmentId } from "../../state/environments";
-+
-+import { editorTargets, slugs } from "./coderEditorTargets";
-+const preference = Schema.NullOr(Schema.Literals(slugs));
-+type BrowserEditor = (typeof slugs)[number];
-+
-+// Keep Coder destinations out of the server's EditorId and native editor preference.
-+export function useCoderEditors(environmentId: EnvironmentId, path: string | null, file = false) {
-+  const view = useOwnerWindow();
-+  const primary = usePrimaryEnvironmentId();
-+  const [stored, save] = useLocalStorage("astrateam:browser-editor", null, preference);
-+  const items = primary === environmentId ? editorTargets(view.location.origin, path, file) : [];
-+  const favorite = items.find((item) => item.slug === stored);
-+  function open(href: string) {
-+    view.open(href, "_blank", "noopener,noreferrer");
-+  }
-+  function select(slug: BrowserEditor | null) {
-+    if (items.length) save(slug);
-+  }
-+  return { items, favorite, open, select };
-+}
 Index: b/lib/t3code/apps/web/src/components/chat/OpenInPicker.browser.test.tsx
 ===================================================================
 --- a/lib/t3code/apps/web/src/components/chat/OpenInPicker.browser.test.tsx
@@ -356,18 +292,3 @@ Index: b/lib/t3code/apps/web/src/components/chat/OpenInPicker.browser.test.tsx
 +  expect(state.openUrl).toHaveBeenCalledTimes(1);
 +  expect(open).not.toHaveBeenCalled();
 +});
-Index: b/lib/t3code/apps/web/src/components/chat/coderEditorTargets.ts
-===================================================================
---- /dev/null
-+++ b/lib/t3code/apps/web/src/components/chat/coderEditorTargets.ts
-@@ -0,0 +1,10 @@
-+export const slugs = ["code-server", "vscode-web"] as const;
-+export function editorTargets(origin: string, path: string | null, file = false) {
-+  if (!path?.startsWith("/") || !/^https?:\/\/t3code--[^.]+--[^.]+\./i.test(origin)) return [];
-+  return slugs.map((slug) => {
-+    const url = new URL("/", origin);
-+    url.hostname = url.hostname.replace(/^t3code--/, slug + "--");
-+    url.searchParams.set(file ? "file" : "folder", path);
-+    return { slug, href: url.href, label: slug === "code-server" ? "code-server" : "VS Code Web" };
-+  });
-+}

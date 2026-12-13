@@ -4,6 +4,18 @@ Start from an up-to-date main branch. Create a topic branch and follow the
 [build instructions](README.md#build). See the [security policy](SECURITY.md)
 for sensitive reports. Use example paths and domains in tests and screenshots.
 
+## Own new files in src
+
+Add new files under `src/` at their final upstream-relative paths. Run
+`scripts/frontend apply` after edits. The overlay checks for collisions and
+refuses to overwrite local edits in the assembled checkout. Edit the original
+source under `src/` and keep generated copies out of commits.
+
+Run `mise run lint` for Flint, ShellCheck and Biome. Biome checks the entire
+owned source tree including new files. Use `mise run lint:fix` for safe source
+fixes. Run `mise run check` for the CI checks including overlay tests. The hk
+hooks installed by mise also enforce commit hygiene and conventional messages.
+
 ## Edit the patch series
 
 1. Run `export QUILTRC="$PWD/.quiltrc"` and `scripts/frontend apply`.
@@ -23,7 +35,7 @@ confirms the submodule is clean after applying and removing the series.
 Pop the series first. Fetch and check out the upstream release tag inside
 `lib/t3code`, stage the gitlink and update `APP_VERSION` in `scripts/frontend`.
 Check Node and pnpm against upstream's package.json and update both
-`.mise.toml` and the workflow if needed. Reinstall dependencies, review patch
+`mise.toml` and the workflow if needed. Reinstall dependencies, review patch
 conflicts and rerun the tests. Confirm the deployment uses the matching server.
 
 ## Submit a pull request

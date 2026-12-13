@@ -18,19 +18,22 @@ patched server. Enter the HTTPS API origin (your self-hosted site without a path
 or `https://api.plane.so`), workspace slug and a personal API key.
 Use a dedicated account with the access you intend to give this environment.
 
-In the project picker, choose any combination of projects and modules in
-that Plane workspace. For example, a single local folder can list all issues
-from **Product** and just **Operations / Procurement** and **Sales / Renewals**.
-A Git remote is optional. No GitHub or GitLab copies are created. Plane issues
-appear alongside existing repository issues. The same issue appears once when
-selections overlap. Whole projects include all their modules.
+Bind each T3 project to one standalone tracker account. Choose one or more
+Plane projects from that workspace. Switching trackers replaces the binding.
+The Issues page groups results from all linked T3 projects. No Git remote or
+issue mirroring is required. Existing module selections remain readable.
+Choose the whole project to enable edits across it.
 
-This release reads work items, states, labels, assignees and comments. Open
-the original item in Plane to change it. Filters operate on loaded pages.
-Mention filtering is unavailable. The project binding is per T3 project and
-uses a single standalone tracker account. Check existing Jira or Linear
-bindings before switching. Module selection filters the visible issue list.
-Plane account permissions govern access to the underlying data.
+Select Plane in Issues before using advanced search, since All sends search
+text to every selected provider. Search by text, issue key or number. Prefix a
+Plane expression with `pql:`, for example `pql: id = "OPS-42"`. Plane applies
+the query and selected filters before pagination.
+
+T3 can create issues, change titles and plain text descriptions, update states,
+manage labels and assignees, and post comments. Comments default to internal.
+Edit rich descriptions in Plane to preserve formatting. Agent writes require
+`source-control:write` and the connected account's permissions. For a specific
+issue across multiple projects, use its full Plane URL.
 
 ## Open in
 
@@ -49,11 +52,11 @@ environments, direct LAN access and desktop retain their own editor behavior.
 
 ## Download
 
-The [AstraTeam release](https://github.com/astrateam-net/t3code/releases/tag/v0.1.16-at.3)
+The [AstraTeam release](https://github.com/astrateam-net/t3code/releases/tag/v0.1.16-at.4)
 targets T3 Code v0.1.16. Download into an empty directory and verify both archives.
 
 ```sh
-base=https://github.com/astrateam-net/t3code/releases/download/v0.1.16-at.3
+base=https://github.com/astrateam-net/t3code/releases/download/v0.1.16-at.4
 for file in SHA256SUMS t3code-web-0.1.16.tar.gz astra-plane-0.1.16-linux-x64.tar.gz; do
   curl -fsSLO "$base/$file" || exit 1
 done
@@ -66,10 +69,13 @@ See [Deployment boundary](#deployment-boundary) before switching your Coder tile
 
 ## Build
 
-Install Quilt, Node and pnpm (versions in .mise.toml). From a clean clone run
+Install Quilt and mise. Review mise.toml, then run these commands from a clean clone.
 
 ```sh
 git submodule update --init
+mise trust
+mise install
+mise run check
 scripts/frontend install
 scripts/frontend test
 scripts/frontend build
