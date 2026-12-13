@@ -36,7 +36,7 @@ case ${1:-} in
       --exactOptionalPropertyTypes --target esnext --module nodenext --noEmit --skipLibCheck \
       --allowImportingTsExtensions apps/server/src/issue/plane/*.ts)
     (cd "$src/apps/server" && pnpm exec vp test run src/issue/plane/ src/issue/IssueService.test.ts)
-    (cd "$web" && pnpm exec vp test run coderEditors.test.ts OpenInPicker.browser.test.tsx)
+    (cd "$web" && pnpm exec vp test run issueActor.test.ts coderEditors.test.ts OpenInPicker.browser.test.tsx)
     ;;
   build)
     apply_series
