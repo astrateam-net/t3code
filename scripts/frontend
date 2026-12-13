@@ -37,7 +37,7 @@ case ${1:-} in
     (cd "$src" && pnpm exec effect-tsgo tsc --noEmit -p packages/issue-tracker-plane)
     (cd "$src/packages/issue-tracker-plane" && pnpm test)
     (cd "$src/apps/server" && pnpm exec vp test run src/issue/IssueService.test.ts)
-    (cd "$web" && pnpm exec vp test run coderEditors.test.ts OpenInPicker.browser.test.tsx)
+    (cd "$web" && pnpm exec vp test run coderEditors.test.ts OpenInPicker.browser.test.tsx RightPanelTabs.browser.test.tsx)
     ;;
   build)
     apply_series

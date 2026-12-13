@@ -73,7 +73,13 @@ describe("Plane issue tracker", () => {
             return Response.json(
               page([{ id: "reply", actor: "buyer", created_at: date, comment_stripped: "Ready" }]),
             );
-          if (path.endsWith(`/${key}/`)) return Response.json(item);
+          if (path.endsWith(`/${key}/`))
+            return Response.json({
+              ...item,
+              assignees: [{ id: "guest", display_name: "Guest buyer" }, { id: "buyer" }],
+              labels: [{ id: "label", name: "Budget" }],
+              state: { id: "review" },
+            });
           if (path.endsWith("/module-issues/") || path.endsWith("/work-items/"))
             return Response.json({
               ...page(url.searchParams.get("pql")?.includes('= "other"') ? [] : [item]),
@@ -130,6 +136,9 @@ describe("Plane issue tracker", () => {
         expect(detail).toMatchObject({
           body: "Check both quotes.",
           viewer: "Ari",
+          assignees: [{ login: "Guest buyer" }, { login: "Ari" }],
+          labels: [{ name: "Budget" }],
+          state: { name: "In review" },
           comments: [{ body: "Ready", author: { login: "Ari" } }],
           viewerPermissions: { edit: false, comment: false },
         });
