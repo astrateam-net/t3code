@@ -74,6 +74,25 @@ describe("Plane issue tracker", () => {
               asset_id: moduleId,
               asset_url: "https://assets.example.org/pic.png",
             });
+          if (path.endsWith("/activities/")) {
+            expect(url.searchParams.get("order_by")).toBe("-created_at");
+            return Response.json(
+              page([
+                {
+                  id: "change",
+                  project,
+                  issue: key,
+                  actor: "buyer",
+                  created_at: date,
+                  verb: "updated",
+                  field: "state",
+                  old_value: "Todo",
+                  new_value: "In review",
+                  new_identifier: "review",
+                },
+              ]),
+            );
+          }
           if (path.endsWith("/comments/"))
             return Response.json(
               page([
@@ -148,6 +167,10 @@ describe("Plane issue tracker", () => {
         expect(byModule.nextCursor).toBe("cursor2");
         const detail = yield* api.getIssue(target);
         expect(api.capabilities.internalComments).not.toBe(true);
+        expect(api.capabilities.events).toBe(true);
+        expect(detail.events).toMatchObject([
+          { actor: { login: "Ari" }, kind: "state-changed", detail: "In review" },
+        ]);
         expect(detail.commentAudiences).not.toBe(true);
         expect(detail.comments[0]?.internal).not.toBe(true);
         expect(detail.comments[0]?.author?.avatarUrl).toBe(`${site}/api/assets/avatar`);

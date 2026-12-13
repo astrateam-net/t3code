@@ -5,6 +5,7 @@ import type {
   TrackerIssueSummary,
 } from "@t3tools/source-control-core/server/IssueTracker";
 import * as DateTime from "effect/DateTime";
+import { activity } from "./activity.ts";
 import { commentTotal, recordCommentTotal } from "./counts.ts";
 import { toMarkdown } from "./markdown.ts";
 import {
@@ -104,6 +105,7 @@ async function metadata({ client, workspace, site }: Connection, project: string
     identifier: info.identifier,
     members,
     labels,
+    workflow: states,
     states: states.map(state),
   };
 }
@@ -173,7 +175,7 @@ export function make(request: Request): StandaloneIssueTrackerApi {
       reactions: false,
       templates: false,
       linkedPullRequests: false,
-      events: false,
+      events: true,
       search: true,
     },
     probeCredential: (credential) =>
@@ -220,7 +222,11 @@ export function make(request: Request): StandaloneIssueTrackerApi {
         if (item.id !== key) throw failure("getIssue", "not-found", "Plane issue not found.");
         const summary = meta.summary(item);
         const writable = !parseScope(input.scope).moduleId;
-        const page = await comments(connection, projectId, key, meta.actor).catch(() => null);
+        // An unavailable activity feed must not hide the issue or its comments.
+        const [page, events] = await Promise.all([
+          comments(connection, projectId, key, meta.actor).catch(() => null),
+          activity(connection, projectId, key, summary.updatedAt, meta).catch(() => []),
+        ]);
         return {
           ...summary,
           body: await toMarkdown(item.description_html, item.description_stripped, connection),
@@ -238,7 +244,7 @@ export function make(request: Request): StandaloneIssueTrackerApi {
           commentCount: page?.total ?? summary.commentCount,
           commentCountKnown: page?.total != null || summary.commentCountKnown === true,
           commentsUnavailable: page === null,
-          events: [],
+          events,
           linkedPullRequests: [],
         };
       }),

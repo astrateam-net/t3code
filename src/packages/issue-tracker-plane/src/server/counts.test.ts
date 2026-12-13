@@ -74,6 +74,7 @@ describe("Plane comment totals", () => {
       expect((yield* api.listIssues(list)).items[0]?.commentCountKnown).toBe(false);
       expect(reads).toBe(0);
       expect(yield* api.getIssue(target)).toMatchObject({
+        events: [],
         commentCount: 52,
         commentCountKnown: true,
       });
