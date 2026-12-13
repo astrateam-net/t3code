@@ -1,0 +1,265 @@
+Index: b/lib/t3code/apps/web/src/components/Icons.tsx
+===================================================================
+--- a/lib/t3code/apps/web/src/components/Icons.tsx
++++ b/lib/t3code/apps/web/src/components/Icons.tsx
+@@ -131,6 +131,13 @@
+   </svg>
+ );
+ 
++// Plane logomark via Simple Icons (https://simpleicons.org/icons/plane.svg).
++export const PlaneIcon: Icon = (props) => (
++  <svg {...props} viewBox="0 0 24 24" fill="currentColor">
++    <path d="M0 5.358a.854.854 0 0 1 1.235-.767L6.134 7.05v5.768c0 .81.456 1.553 1.179 1.915l4.42 2.218v1.692a.853.853 0 0 1-1.235.766L1.18 14.732A2.14 2.14 0 0 1 0 12.817zm6.134 0a.853.853 0 0 1 1.235-.766l4.898 2.458v5.768c0 .81.457 1.552 1.18 1.915l4.42 2.218v1.692a.853.853 0 0 1-1.235.765l-4.899-2.457v-5.769a2.14 2.14 0 0 0-1.179-1.914L6.134 7.05zm6.133 0a.853.853 0 0 1 1.235-.766l9.319 4.676A2.14 2.14 0 0 1 24 11.182v7.46a.853.853 0 0 1-1.235.766l-4.899-2.457v-5.769a2.14 2.14 0 0 0-1.179-1.914l-4.42-2.218z" />
++  </svg>
++);
++
+ export const JiraIcon: Icon = (props) => (
+   <svg {...props} viewBox="0 0 24 24" fill="none">
+     <path
+Index: b/lib/t3code/apps/web/src/components/issue/issuePresentation.tsx
+===================================================================
+--- a/lib/t3code/apps/web/src/components/issue/issuePresentation.tsx
++++ b/lib/t3code/apps/web/src/components/issue/issuePresentation.tsx
+@@ -4,12 +4,11 @@
+   CircleCheckIcon,
+   CircleDotIcon,
+   CircleSlashIcon,
+-  LayersIcon,
+   TicketIcon,
+ } from "lucide-react";
+ 
+ import { cn } from "~/lib/utils";
+-import { JiraIcon, LinearIcon, type Icon } from "~/components/Icons";
++import { JiraIcon, LinearIcon, PlaneIcon, type Icon } from "~/components/Icons";
+ import { getSourceControlPresentationForKind } from "~/sourceControlPresentation";
+ 
+ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+@@ -20,7 +19,7 @@
+ /** Name and mark per standalone tracker kind; one missing here falls back to its kind and a ticket. */
+ const STANDALONE_TRACKERS: Partial<Record<string, { providerName: string; Icon: Icon }>> = {
+   linear: { providerName: "Linear", Icon: LinearIcon },
+-  plane: { providerName: "Plane", Icon: LayersIcon },
++  plane: { providerName: "Plane", Icon: PlaneIcon },
+   jira: { providerName: "Jira", Icon: JiraIcon },
+ };
+ 
+Index: b/lib/t3code/apps/web/src/components/settings/IssueTrackerSettings.tsx
+===================================================================
+--- a/lib/t3code/apps/web/src/components/settings/IssueTrackerSettings.tsx
++++ b/lib/t3code/apps/web/src/components/settings/IssueTrackerSettings.tsx
+@@ -11,7 +11,7 @@
+ } from "@t3tools/client-runtime/state/issue-trackers";
+ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+ import { T, useGT, useMessages } from "gt-react";
+-import { ChevronDownIcon, ExternalLinkIcon, LayersIcon, PlusIcon, XIcon } from "lucide-react";
++import { ChevronDownIcon, ExternalLinkIcon, PlusIcon, XIcon } from "lucide-react";
+ import { useState, type ElementType } from "react";
+ import type {
+   EnvironmentId,
+@@ -24,7 +24,7 @@
+ import { issueTrackerEnvironment } from "../../state/issueTrackers";
+ import { useProjects, useServerConfigs } from "../../state/entities";
+ import { useAtomCommand } from "../../state/use-atom-command";
+-import { JiraIcon, LinearIcon } from "../Icons";
++import { JiraIcon, LinearIcon, PlaneIcon } from "../Icons";
+ import { cn } from "~/lib/utils";
+ 
+ import { Badge } from "../ui/badge";
+@@ -43,7 +43,7 @@
+ /** Web art per tracker kind; the server supplies everything else about a tracker. */
+ const TRACKER_ICONS: Partial<Record<string, TrackerIcon>> = {
+   jira: JiraIcon,
+-  plane: LayersIcon,
++  plane: PlaneIcon,
+   linear: LinearIcon,
+ };
+ 
+Index: b/lib/t3code/apps/server/src/issue/plane/driver.test.ts
+===================================================================
+--- a/lib/t3code/apps/server/src/issue/plane/driver.test.ts
++++ b/lib/t3code/apps/server/src/issue/plane/driver.test.ts
+@@ -62,7 +62,10 @@
+           if (path.endsWith("/labels/"))
+             return Response.json(page([{ id: "label", name: "Budget" }]));
+           if (path.endsWith("/project-members/"))
+-            return Response.json([{ id: "buyer", display_name: "Ari" }]);
++            return Response.json([
++              { id: "buyer", display_name: "Ari" },
++              { id: "other", display_name: "Ari" },
++            ]);
+           if (path.endsWith("/comments/"))
+             return Response.json(
+               page([{ id: "reply", actor: "buyer", created_at: date, comment_stripped: "Ready" }]),
+@@ -97,7 +100,8 @@
+           key,
+           displayKey: "OPS-42",
+           state: { name: "In review" },
+-          assignees: [{ name: "Ari" }],
++          author: { login: "Ari" },
++          assignees: [{ login: "Ari" }],
+         });
+         expect(
+           paths.some(
+@@ -106,11 +110,18 @@
+               path.includes("cursor=cursor1"),
+           ),
+         ).toBe(true);
++        for (const involvement of ["assigned", "authored"] as const) {
++          const other = yield* api.listIssues({ ...input, involvement, viewer: "other" });
++          expect(other.items).toEqual([]);
++          const mine = yield* api.listIssues({ ...input, involvement, assignee: "Ari" });
++          expect(mine.items).toHaveLength(1);
++        }
+         expect(byModule.nextCursor).toBe("cursor2");
+         const detail = yield* api.getIssue(target);
+         expect(detail).toMatchObject({
+           body: "Check both quotes.",
+-          comments: [{ body: "Ready" }],
++          viewer: "Ari",
++          comments: [{ body: "Ready", author: { login: "Ari" } }],
+           viewerPermissions: { edit: false, comment: false },
+         });
+         expect(api.parseIssueUrl(new URL(detail.url))).toEqual({
+Index: b/lib/t3code/apps/server/src/issue/plane/driver.ts
+===================================================================
+--- a/lib/t3code/apps/server/src/issue/plane/driver.ts
++++ b/lib/t3code/apps/server/src/issue/plane/driver.ts
+@@ -140,10 +140,15 @@
+   return user.id;
+ }
+ 
+-function name(user: User) {
+-  return (
+-    user.display_name?.trim() || [user.first_name, user.last_name].filter(Boolean).join(" ") || null
+-  );
++// Like Linear and Jira, give shared issue widgets a human-readable login.
++function toActor(user?: User): IssueActor {
++  const fullName = [user?.first_name, user?.last_name].filter(Boolean).join(" ").trim();
++  const login = [user?.display_name?.trim(), fullName].find((value) => value && !uuid.test(value));
++  return {
++    login: login || "Unknown user",
++    name: fullName && !uuid.test(fullName) ? fullName : null,
++    avatarUrl: user?.avatar_url ?? null,
++  };
+ }
+ 
+ function next<T>(page: PaginatedResponse<T>, previous?: string) {
+@@ -182,10 +187,8 @@
+     collect((params) => client.states.list(workspace, project, params)),
+     collect((params) => client.labels.list(workspace, project, params)),
+   ]);
+-  const actor = (id: string): IssueActor => {
+-    const user = members.find((member) => member.id === id);
+-    return { login: id, name: user ? name(user) : null, avatarUrl: user?.avatar_url ?? null };
+-  };
++  const byId = new Map(members.map((member) => [member.id, member]));
++  const actor = (id: string) => toActor(byId.get(id));
+   function summary(item: WorkItemBase): TrackerIssueSummary {
+     if (!uuid.test(item.id) || item.project !== project) throw new Error("Invalid Plane item");
+     const current = states.find((s) => s.id === item.state);
+@@ -304,7 +307,7 @@
+         async ({ client, workspace, site }) => {
+           const user = await client.users.me();
+           return {
+-            account: name(user) || account(user),
++            account: toActor(user).login,
+             workspace: `${new URL(site).host}/${workspace}`,
+             scopes: await discoverScopes(client, workspace),
+           };
+@@ -325,25 +328,30 @@
+             ...(input.cursor ? { cursor: input.cursor } : {}),
+           }),
+         ]);
+-        const items = page.results.map(meta.summary).filter((issue) => {
+-          if (input.state !== "all" && issue.state.category !== input.state) return false;
+-          if (query && !`${issue.displayKey} ${issue.title}`.toLowerCase().includes(query))
+-            return false;
+-          if (input.labels?.some((name) => !issue.labels.some((label) => label.name === name)))
+-            return false;
+-          if (input.assignee && !issue.assignees.some((a) => a.login === input.assignee))
+-            return false;
+-          switch (input.involvement) {
+-            case "assigned":
+-              return issue.assignees.some((a) => a.login === input.viewer);
+-            case "authored":
+-              return issue.author?.login === input.viewer;
+-            case "mentioned":
++        // Match involvement against Plane IDs before converting to display names.
++        // Two project members may have the same display name.
++        const items = page.results
++          .filter((item) => {
++            switch (input.involvement) {
++              case "assigned":
++                return item.assignees?.includes(input.viewer);
++              case "authored":
++                return item.created_by === input.viewer;
++              case "mentioned":
++                return false;
++              case "all":
++                return true;
++            }
++          })
++          .map(meta.summary)
++          .filter((issue) => {
++            if (input.state !== "all" && issue.state.category !== input.state) return false;
++            if (query && !`${issue.displayKey} ${issue.title}`.toLowerCase().includes(query))
++              return false;
++            if (input.labels?.some((name) => !issue.labels.some((label) => label.name === name)))
+               return false;
+-            case "all":
+-              return true;
+-          }
+-        });
++            return !input.assignee || issue.assignees.some((a) => a.login === input.assignee);
++          });
+         return { items, nextCursor: next(page, input.cursor) };
+       }),
+     getIssue: (input) =>
+@@ -364,7 +372,7 @@
+         return {
+           ...summary,
+           body: item.description_stripped ?? "",
+-          viewer: account(viewer),
++          viewer: toActor(viewer).login,
+           viewerPermissions: {
+             edit: false,
+             setState: false,
+Index: b/lib/t3code/apps/web/src/components/chat/ThreadDetailsIssueRows.tsx
+===================================================================
+--- a/lib/t3code/apps/web/src/components/chat/ThreadDetailsIssueRows.tsx
++++ b/lib/t3code/apps/web/src/components/chat/ThreadDetailsIssueRows.tsx
+@@ -146,7 +146,7 @@
+               <PullRequestActorLabel actor={detail.author} tooltip={false} />
+             ) : null}
+             {trackerIcon}
+-            <span className="truncate">{link.scope}</span>
++            <span className="truncate">{link.tracker === "plane" ? trackerPresentation.providerName : link.scope}</span>
+           </>
+         }
+         updatedAt={detail?.updatedAt ?? link.linkedAt}
+Index: b/lib/t3code/apps/web/src/components/issue/IssueDetailGhost.tsx
+===================================================================
+--- a/lib/t3code/apps/web/src/components/issue/IssueDetailGhost.tsx
++++ b/lib/t3code/apps/web/src/components/issue/IssueDetailGhost.tsx
+@@ -38,7 +38,7 @@
+             </span>
+             <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+               <tracker.Icon aria-hidden className="mr-1 inline size-3 align-[-2px]" />
+-              {seed.scope}
++              {seed.tracker === "plane" ? tracker.providerName : seed.scope}
+             </span>
+             <Button
+               size="icon-xs"
+Index: b/lib/t3code/apps/web/src/components/issue/IssueLinkPreview.tsx
+===================================================================
+--- a/lib/t3code/apps/web/src/components/issue/IssueLinkPreview.tsx
++++ b/lib/t3code/apps/web/src/components/issue/IssueLinkPreview.tsx
+@@ -88,7 +88,7 @@
+   return (
+     <div className="min-w-0">
+       <div className="flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
+-        <span className="min-w-0 truncate">{detail.scope}</span>
++        <span className="min-w-0 truncate">{detail.tracker === "plane" ? "Plane" : detail.scope}</span>
+         <span className="shrink-0">{detail.displayKey}</span>
+         <span aria-hidden>·</span>
+         <span className="inline-flex shrink-0 items-center gap-1">

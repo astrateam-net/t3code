@@ -49,11 +49,11 @@ environments, direct LAN access and desktop retain their own editor behavior.
 
 ## Download
 
-The [AstraTeam release](https://github.com/astrateam-net/t3code/releases/tag/v0.1.16-at.2)
+The [AstraTeam release](https://github.com/astrateam-net/t3code/releases/tag/v0.1.16-at.3)
 targets T3 Code v0.1.16. Download into an empty directory and verify both archives.
 
 ```sh
-base=https://github.com/astrateam-net/t3code/releases/download/v0.1.16-at.2
+base=https://github.com/astrateam-net/t3code/releases/download/v0.1.16-at.3
 for file in SHA256SUMS t3code-web-0.1.16.tar.gz astra-plane-0.1.16-linux-x64.tar.gz; do
   curl -fsSLO "$base/$file" || exit 1
 done
