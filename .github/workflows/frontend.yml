@@ -19,10 +19,10 @@ jobs:
         with:
           submodules: true
           persist-credentials: false
-      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+      - run: sudo apt-get update && sudo apt-get install -y quilt patchelf
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
       - name: Check owned source and repository tooling
         run: mise run check
-      - run: sudo apt-get update && sudo apt-get install -y quilt patchelf
       - name: Check patch coverage and clean removal
         run: |
           diff -u <(LC_ALL=C sort patches/series) <(git ls-files 'patches/*.diff' | sed 's|^patches/||' | LC_ALL=C sort)
