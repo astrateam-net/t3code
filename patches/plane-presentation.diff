@@ -16,196 +16,6 @@ Index: b/lib/t3code/apps/web/src/components/Icons.tsx
  export const JiraIcon: Icon = (props) => (
    <svg {...props} viewBox="0 0 24 24" fill="none">
      <path
-Index: b/lib/t3code/apps/web/src/components/issue/IssueDetailGhost.tsx
-===================================================================
---- a/lib/t3code/apps/web/src/components/issue/IssueDetailGhost.tsx
-+++ b/lib/t3code/apps/web/src/components/issue/IssueDetailGhost.tsx
-@@ -14,6 +14,7 @@
-   PullRequestMetaLine,
- } from "../pullRequest/pullRequestPresentation";
- import { IssueStateGlyph, issueTrackerPresentation } from "./issuePresentation";
-+import { displayIssueActor } from "./issueActor";
- 
- /** The issue panel while its detail loads, showing what the list row already knows. */
- export function IssueDetailGhost({ seed }: { seed?: IssueListEntry | null }) {
-@@ -38,7 +39,7 @@
-             </span>
-             <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-               <tracker.Icon aria-hidden className="mr-1 inline size-3 align-[-2px]" />
--              {seed.scope}
-+              {seed.tracker === "plane" ? tracker.providerName : seed.scope}
-             </span>
-             <Button
-               size="icon-xs"
-@@ -52,7 +53,7 @@
-           {/* Leaves room for the edit button, so the title wraps the same once loaded. */}
-           <h2 className="pr-7 text-base font-semibold leading-snug">{seed.title}</h2>
-           <PullRequestMetaLine className="text-xs text-muted-foreground">
--            <PullRequestActorLabel actor={seed.author} />
-+            <PullRequestActorLabel actor={displayIssueActor(seed.tracker, seed.author)} />
-             <span>
-               <T>
-                 opened <Var>{formatRelativeTimeLabel(seed.createdAt, undefined, messages)}</Var>
-@@ -90,7 +91,7 @@
-               </span>
-             ) : null}
-             {seed.assignees.map((actor) => (
--              <PullRequestActorLabel key={actor.login} actor={actor} />
-+              <PullRequestActorLabel key={actor.login} actor={displayIssueActor(seed.tracker, actor)} />
-             ))}
-           </div>
-         </>
-Index: b/lib/t3code/apps/web/src/components/issue/IssueDetailPanel.tsx
-===================================================================
---- a/lib/t3code/apps/web/src/components/issue/IssueDetailPanel.tsx
-+++ b/lib/t3code/apps/web/src/components/issue/IssueDetailPanel.tsx
-@@ -87,6 +87,7 @@
- import { ReactionBar } from "../pullRequest/PullRequestReactions";
- import { PullRequestsUnavailableState } from "../pullRequest/PullRequestsUnavailableState";
- import { issueTrackerPresentation, issueStatePresentation } from "./issuePresentation";
-+import { displayIssueActor } from "./issueActor";
- 
- function IssueReactionBar({
-   reactions,
-@@ -800,7 +801,7 @@
-           )}
- 
-           <PullRequestMetaLine className="mt-2 min-h-5 text-xs text-muted-foreground">
--            <PullRequestActorLabel actor={detail.author} />
-+            <PullRequestActorLabel actor={displayIssueActor(detail.tracker, detail.author)} />
-             <span>
-               <T>
-                 opened <Var>{formatRelativeTimeLabel(detail.createdAt, undefined, messages)}</Var>
-@@ -915,7 +916,7 @@
-                 </span>
-               ) : (
-                 detail.assignees.map((actor) => (
--                  <PullRequestActorLabel key={actor.login} actor={actor} />
-+                  <PullRequestActorLabel key={actor.login} actor={displayIssueActor(detail.tracker, actor)} />
-                 ))
-               )}
-               {detail.capabilities.assignees ? (
-@@ -1003,7 +1004,7 @@
-                 >
-                   <h3>
-                     <PullRequestMetaLine className="text-xs text-muted-foreground">
--                      <PullRequestActorLabel actor={item.comment.author} />
-+                      <PullRequestActorLabel actor={displayIssueActor(detail.tracker, item.comment.author)} />
-                       {item.comment.internal ? (
-                         <Badge size="sm" variant="warning">
-                           {gt`Internal note`}
-@@ -1051,7 +1052,7 @@
-                   key={`e:${item.event.id}`}
-                   className="px-1 text-xs text-muted-foreground"
-                 >
--                  <PullRequestActorLabel actor={item.event.actor} />
-+                  <PullRequestActorLabel actor={displayIssueActor(detail.tracker, item.event.actor)} />
-                   <IssueEventText
-                     event={item.event}
-                     sentence={issueEventSentence(item.event, messages)}
-Index: b/lib/t3code/apps/web/src/components/issue/IssueLinkPreview.tsx
-===================================================================
---- a/lib/t3code/apps/web/src/components/issue/IssueLinkPreview.tsx
-+++ b/lib/t3code/apps/web/src/components/issue/IssueLinkPreview.tsx
-@@ -12,6 +12,7 @@
- import { PreviewCard, PreviewCardPopup, PreviewCardTrigger } from "../ui/preview-card";
- import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
- import { issueStatePresentation } from "./issuePresentation";
-+import { displayIssueActor } from "./issueActor";
- 
- export interface IssueLinkPreviewTarget {
-   readonly environmentId: EnvironmentId;
-@@ -78,7 +79,7 @@
- function IssuePreviewCardBody({ detail }: { detail: IssueDetail }) {
-   const state = issueStatePresentation(detail.state);
-   const createdAt = <RelativeTime timestamp={detail.createdAt} />;
--  const author = detail.author;
-+  const author = displayIssueActor(detail.tracker, detail.author);
-   const authorLabel =
-     author === null
-       ? "ghost"
-@@ -88,7 +89,7 @@
-   return (
-     <div className="min-w-0">
-       <div className="flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
--        <span className="min-w-0 truncate">{detail.scope}</span>
-+        <span className="min-w-0 truncate">{detail.tracker === "plane" ? "Plane" : detail.scope}</span>
-         <span className="shrink-0">{detail.displayKey}</span>
-         <span aria-hidden>·</span>
-         <span className="inline-flex shrink-0 items-center gap-1">
-Index: b/lib/t3code/apps/web/src/components/issue/IssueRow.tsx
-===================================================================
---- a/lib/t3code/apps/web/src/components/issue/IssueRow.tsx
-+++ b/lib/t3code/apps/web/src/components/issue/IssueRow.tsx
-@@ -16,6 +16,7 @@
-   PullRequestActorAvatar,
- } from "../pullRequest/pullRequestPresentation";
- import { IssueStateGlyph, issueTrackerPresentation } from "./issuePresentation";
-+import { displayIssueActor } from "./issueActor";
- 
- export type IssueRowTarget = Pick<
-   EnvironmentIssueEntry,
-@@ -84,7 +85,7 @@
-                   {entry.assignees.slice(0, 3).map((assignee) => (
-                     <PullRequestActorAvatar
-                       key={assignee.login}
--                      actor={assignee}
-+                      actor={displayIssueActor(entry.tracker, assignee)}
-                       className="ring-1 ring-background"
-                     />
-                   ))}
-@@ -100,7 +101,7 @@
-           }
-           meta={
-             <>
--              <PullRequestRowAuthor actor={entry.author} />
-+              <PullRequestRowAuthor actor={displayIssueActor(entry.tracker, entry.author)} />
-               {showTracker ? (
-                 <span className="inline-flex shrink-0 items-center gap-1">
-                   <tracker.Icon aria-hidden className="size-3" />
-Index: b/lib/t3code/apps/web/src/components/issue/issueActor.test.ts
-===================================================================
---- /dev/null
-+++ b/lib/t3code/apps/web/src/components/issue/issueActor.test.ts
-@@ -0,0 +1,23 @@
-+import { IssueTrackerKind } from "@t3tools/contracts";
-+import { expect, it } from "vite-plus/test";
-+
-+import { displayIssueActor } from "./issueActor";
-+
-+const login = "12345678-1234-1234-1234-123456789abc";
-+const actor = { login, name: "Ari", avatarUrl: null };
-+
-+it("shows Plane names without leaking UUIDs into labels or tooltips", () => {
-+  expect(displayIssueActor(IssueTrackerKind.make("plane"), actor)).toEqual({
-+    ...actor,
-+    login: "Ari",
-+    name: null,
-+  });
-+  expect(actor.login).toBe(login);
-+  for (const name of [null, " ", login]) {
-+    expect(displayIssueActor(IssueTrackerKind.make("plane"), { ...actor, name })?.login).toBe(
-+      "Unknown user",
-+    );
-+  }
-+  expect(displayIssueActor(IssueTrackerKind.make("plane"), null)).toBeNull();
-+  expect(displayIssueActor(IssueTrackerKind.make("linear"), actor)).toBe(actor);
-+});
-Index: b/lib/t3code/apps/web/src/components/issue/issueActor.ts
-===================================================================
---- /dev/null
-+++ b/lib/t3code/apps/web/src/components/issue/issueActor.ts
-@@ -0,0 +1,10 @@
-+import type { IssueActor, IssueTrackerKind } from "@t3tools/contracts";
-+
-+// Shared PR widgets render login. Keep the original UUID for identity and filters.
-+export function displayIssueActor(tracker: IssueTrackerKind, actor: IssueActor | null) {
-+  if (tracker !== "plane" || !actor) return actor;
-+  const name = actor.name?.trim();
-+  const login =
-+    name && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(name) ? name : "Unknown user";
-+  return { ...actor, login, name: null };
-+}
 Index: b/lib/t3code/apps/web/src/components/issue/issuePresentation.tsx
 ===================================================================
 --- a/lib/t3code/apps/web/src/components/issue/issuePresentation.tsx
@@ -264,55 +74,192 @@ Index: b/lib/t3code/apps/web/src/components/settings/IssueTrackerSettings.tsx
    linear: LinearIcon,
  };
  
+Index: b/lib/t3code/apps/server/src/issue/plane/driver.test.ts
+===================================================================
+--- a/lib/t3code/apps/server/src/issue/plane/driver.test.ts
++++ b/lib/t3code/apps/server/src/issue/plane/driver.test.ts
+@@ -62,7 +62,10 @@
+           if (path.endsWith("/labels/"))
+             return Response.json(page([{ id: "label", name: "Budget" }]));
+           if (path.endsWith("/project-members/"))
+-            return Response.json([{ id: "buyer", display_name: "Ari" }]);
++            return Response.json([
++              { id: "buyer", display_name: "Ari" },
++              { id: "other", display_name: "Ari" },
++            ]);
+           if (path.endsWith("/comments/"))
+             return Response.json(
+               page([{ id: "reply", actor: "buyer", created_at: date, comment_stripped: "Ready" }]),
+@@ -97,7 +100,8 @@
+           key,
+           displayKey: "OPS-42",
+           state: { name: "In review" },
+-          assignees: [{ name: "Ari" }],
++          author: { login: "Ari" },
++          assignees: [{ login: "Ari" }],
+         });
+         expect(
+           paths.some(
+@@ -106,11 +110,18 @@
+               path.includes("cursor=cursor1"),
+           ),
+         ).toBe(true);
++        for (const involvement of ["assigned", "authored"] as const) {
++          const other = yield* api.listIssues({ ...input, involvement, viewer: "other" });
++          expect(other.items).toEqual([]);
++          const mine = yield* api.listIssues({ ...input, involvement, assignee: "Ari" });
++          expect(mine.items).toHaveLength(1);
++        }
+         expect(byModule.nextCursor).toBe("cursor2");
+         const detail = yield* api.getIssue(target);
+         expect(detail).toMatchObject({
+           body: "Check both quotes.",
+-          comments: [{ body: "Ready" }],
++          viewer: "Ari",
++          comments: [{ body: "Ready", author: { login: "Ari" } }],
+           viewerPermissions: { edit: false, comment: false },
+         });
+         expect(api.parseIssueUrl(new URL(detail.url))).toEqual({
+Index: b/lib/t3code/apps/server/src/issue/plane/driver.ts
+===================================================================
+--- a/lib/t3code/apps/server/src/issue/plane/driver.ts
++++ b/lib/t3code/apps/server/src/issue/plane/driver.ts
+@@ -140,10 +140,15 @@
+   return user.id;
+ }
+ 
+-function name(user: User) {
+-  return (
+-    user.display_name?.trim() || [user.first_name, user.last_name].filter(Boolean).join(" ") || null
+-  );
++// Like Linear and Jira, give shared issue widgets a human-readable login.
++function toActor(user?: User): IssueActor {
++  const fullName = [user?.first_name, user?.last_name].filter(Boolean).join(" ").trim();
++  const login = [user?.display_name?.trim(), fullName].find((value) => value && !uuid.test(value));
++  return {
++    login: login || "Unknown user",
++    name: fullName && !uuid.test(fullName) ? fullName : null,
++    avatarUrl: user?.avatar_url ?? null,
++  };
+ }
+ 
+ function next<T>(page: PaginatedResponse<T>, previous?: string) {
+@@ -182,10 +187,8 @@
+     collect((params) => client.states.list(workspace, project, params)),
+     collect((params) => client.labels.list(workspace, project, params)),
+   ]);
+-  const actor = (id: string): IssueActor => {
+-    const user = members.find((member) => member.id === id);
+-    return { login: id, name: user ? name(user) : null, avatarUrl: user?.avatar_url ?? null };
+-  };
++  const byId = new Map(members.map((member) => [member.id, member]));
++  const actor = (id: string) => toActor(byId.get(id));
+   function summary(item: WorkItemBase): TrackerIssueSummary {
+     if (!uuid.test(item.id) || item.project !== project) throw new Error("Invalid Plane item");
+     const current = states.find((s) => s.id === item.state);
+@@ -304,7 +307,7 @@
+         async ({ client, workspace, site }) => {
+           const user = await client.users.me();
+           return {
+-            account: name(user) || account(user),
++            account: toActor(user).login,
+             workspace: `${new URL(site).host}/${workspace}`,
+             scopes: await discoverScopes(client, workspace),
+           };
+@@ -325,25 +328,30 @@
+             ...(input.cursor ? { cursor: input.cursor } : {}),
+           }),
+         ]);
+-        const items = page.results.map(meta.summary).filter((issue) => {
+-          if (input.state !== "all" && issue.state.category !== input.state) return false;
+-          if (query && !`${issue.displayKey} ${issue.title}`.toLowerCase().includes(query))
+-            return false;
+-          if (input.labels?.some((name) => !issue.labels.some((label) => label.name === name)))
+-            return false;
+-          if (input.assignee && !issue.assignees.some((a) => a.login === input.assignee))
+-            return false;
+-          switch (input.involvement) {
+-            case "assigned":
+-              return issue.assignees.some((a) => a.login === input.viewer);
+-            case "authored":
+-              return issue.author?.login === input.viewer;
+-            case "mentioned":
++        // Match involvement against Plane IDs before converting to display names.
++        // Two project members may have the same display name.
++        const items = page.results
++          .filter((item) => {
++            switch (input.involvement) {
++              case "assigned":
++                return item.assignees?.includes(input.viewer);
++              case "authored":
++                return item.created_by === input.viewer;
++              case "mentioned":
++                return false;
++              case "all":
++                return true;
++            }
++          })
++          .map(meta.summary)
++          .filter((issue) => {
++            if (input.state !== "all" && issue.state.category !== input.state) return false;
++            if (query && !`${issue.displayKey} ${issue.title}`.toLowerCase().includes(query))
++              return false;
++            if (input.labels?.some((name) => !issue.labels.some((label) => label.name === name)))
+               return false;
+-            case "all":
+-              return true;
+-          }
+-        });
++            return !input.assignee || issue.assignees.some((a) => a.login === input.assignee);
++          });
+         return { items, nextCursor: next(page, input.cursor) };
+       }),
+     getIssue: (input) =>
+@@ -364,7 +372,7 @@
+         return {
+           ...summary,
+           body: item.description_stripped ?? "",
+-          viewer: account(viewer),
++          viewer: toActor(viewer).login,
+           viewerPermissions: {
+             edit: false,
+             setState: false,
 Index: b/lib/t3code/apps/web/src/components/chat/ThreadDetailsIssueRows.tsx
 ===================================================================
 --- a/lib/t3code/apps/web/src/components/chat/ThreadDetailsIssueRows.tsx
 +++ b/lib/t3code/apps/web/src/components/chat/ThreadDetailsIssueRows.tsx
-@@ -15,6 +15,7 @@
-   issueStatePresentation,
-   issueTrackerPresentation,
- } from "../issue/issuePresentation";
-+import { displayIssueActor } from "../issue/issueActor";
- import {
-   PULL_REQUEST_ROW_CLASS,
-   PULL_REQUEST_ROW_NUMBER_CLASS,
-@@ -95,7 +96,11 @@
-   const assigneeLabel = firstAssignee
-     ? gt`Assignees: ${{
-         names: new Intl.ListFormat(locale).format(
--          assignedActors.map((assignee) => assignee.name || assignee.login),
-+          assignedActors.map((assignee) =>
-+            link.tracker === "plane"
-+              ? displayIssueActor(link.tracker, assignee)?.login
-+              : assignee.name || assignee.login,
-+          ),
-         ),
-       }}`
-     : undefined;
-@@ -111,7 +116,7 @@
-         {assignedActors.slice(0, 3).map((assignee) => (
-           <PullRequestActorAvatar
-             key={assignee.login}
--            actor={assignee}
-+            actor={displayIssueActor(link.tracker, assignee)}
-             className="ring-1 ring-background"
-           />
-         ))}
-@@ -143,10 +148,15 @@
-         meta={
-           <>
-             {detail?.author ? (
--              <PullRequestActorLabel actor={detail.author} tooltip={false} />
-+              <PullRequestActorLabel
-+                actor={displayIssueActor(link.tracker, detail.author)}
-+                tooltip={false}
-+              />
+@@ -146,7 +146,7 @@
+               <PullRequestActorLabel actor={detail.author} tooltip={false} />
              ) : null}
              {trackerIcon}
 -            <span className="truncate">{link.scope}</span>
-+            <span className="truncate">
-+              {link.tracker === "plane" ? trackerPresentation.providerName : link.scope}
-+            </span>
++            <span className="truncate">{link.tracker === "plane" ? trackerPresentation.providerName : link.scope}</span>
            </>
          }
          updatedAt={detail?.updatedAt ?? link.linkedAt}
+Index: b/lib/t3code/apps/web/src/components/issue/IssueDetailGhost.tsx
+===================================================================
+--- a/lib/t3code/apps/web/src/components/issue/IssueDetailGhost.tsx
++++ b/lib/t3code/apps/web/src/components/issue/IssueDetailGhost.tsx
+@@ -38,7 +38,7 @@
+             </span>
+             <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+               <tracker.Icon aria-hidden className="mr-1 inline size-3 align-[-2px]" />
+-              {seed.scope}
++              {seed.tracker === "plane" ? tracker.providerName : seed.scope}
+             </span>
+             <Button
+               size="icon-xs"
+Index: b/lib/t3code/apps/web/src/components/issue/IssueLinkPreview.tsx
+===================================================================
+--- a/lib/t3code/apps/web/src/components/issue/IssueLinkPreview.tsx
++++ b/lib/t3code/apps/web/src/components/issue/IssueLinkPreview.tsx
+@@ -88,7 +88,7 @@
+   return (
+     <div className="min-w-0">
+       <div className="flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
+-        <span className="min-w-0 truncate">{detail.scope}</span>
++        <span className="min-w-0 truncate">{detail.tracker === "plane" ? "Plane" : detail.scope}</span>
+         <span className="shrink-0">{detail.displayKey}</span>
+         <span aria-hidden>·</span>
+         <span className="inline-flex shrink-0 items-center gap-1">
