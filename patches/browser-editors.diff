@@ -1,0 +1,373 @@
+Index: b/lib/t3code/apps/web/src/components/chat/OpenInPicker.tsx
+===================================================================
+--- a/lib/t3code/apps/web/src/components/chat/OpenInPicker.tsx
++++ b/lib/t3code/apps/web/src/components/chat/OpenInPicker.tsx
+@@ -1,3 +1,5 @@
++import { useCoderEditors } from "./coderEditors";
++import { VisualStudioCode } from "../Icons";
+ import { ThreadDetailsControl } from "./ThreadDetailsControl";
+ import {
+   AuthOrchestrationOperateScope,
+@@ -105,6 +107,11 @@
+   const canOperateHost = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+   const isHostEditorDenied = remote.mode === "local-exec" && !canOperateHost;
+   const canOpenEditor = remote.mode !== "remote-unavailable" && !isHostEditorDenied;
++  const browser = useCoderEditors(
++    environmentId,
++    isHostEditorDenied ? null : openInCwd,
++    openInCwdIsFile,
++  );
+   const [menuOpen, setMenuOpen] = useComposerMenuState(isHostEditorDenied);
+   const remoteCapableEditors = useRemoteCapableEditors();
+   const [remoteHintSeen, markRemoteHintSeen] = useRemoteOpenHint();
+@@ -132,6 +139,7 @@
+       // the URL (an older desktop build can refuse the editor scheme).
+       const opened = await openRemoteEditorUrl(url);
+       if (!opened) return false;
++      browser.select(null);
+       markRemoteHintSeen();
+       setPreferredEditor(editor);
+       return true;
+@@ -146,6 +154,7 @@
+         ...(fileManagerAction === "reveal" && editor === "file-manager" ? { reveal: true } : {}),
+       },
+     });
++    browser.select(null);
+     setPreferredEditor(editor);
+     return (await result)._tag === "Success";
+   };
+@@ -157,7 +166,23 @@
+ 
+   const backgroundThread = use(BackgroundThreadContext);
+   const options = resolveOpenInOptions(navigator.platform, effectiveEditors, messages);
+-  const primaryOption = options.find(({ value }) => value === preferredEditor) ?? null;
++  const primaryOption = browser.favorite
++    ? { label: browser.favorite.label, Icon: VisualStudioCode, kind: "brand" as const }
++    : (options.find(({ value }) => value === preferredEditor) ?? null);
++  const primaryDisabled =
++    !browser.favorite &&
++    (!preferredEditor || !openInCwd || !canOpenEditor || isEditorUnavailable(preferredEditor));
++  const openPrimary = () => {
++    if (browser.favorite) {
++      browser.open(browser.favorite.href);
++      return;
++    }
++    if (!preferredEditor) return;
++    const label = editorLabelForPlatform(preferredEditor, navigator.platform);
++    void openInEditor(preferredEditor).then((opened) => {
++      if (opened) announce(gt`Opened in ${{ editor: label }}`);
++    });
++  };
+   const primaryLabel = isPanel
+     ? primaryOption
+       ? gt`Open in ${{ editor: primaryOption.label }}`
+@@ -177,10 +202,28 @@
+ 
+   const editorItems = (
+     <>
+-      {unavailableReason !== null ? (
+-        <MenuItem density={presentation === "menu" ? "touch" : "default"} disabled>
+-          {unavailableReason}
++      {browser.items.map((item) => (
++        <MenuItem
++          key={item.slug}
++          density={presentation === "menu" ? "touch" : "default"}
++          onClick={() => {
++            browser.select(item.slug);
++            browser.open(item.href);
++          }}
++        >
++          <VisualStudioCode aria-hidden="true" className={getOpenInIconClass("brand")} />
++          <MenuItemLabel>{item.label}</MenuItemLabel>
++          {browser.favorite?.slug === item.slug && openFavoriteEditorShortcutLabel && (
++            <MenuShortcut>{openFavoriteEditorShortcutLabel}</MenuShortcut>
++          )}
+         </MenuItem>
++      ))}
++      {unavailableReason !== null ? (
++        browser.items.length ? null : (
++          <MenuItem density={presentation === "menu" ? "touch" : "default"} disabled>
++            {unavailableReason}
++          </MenuItem>
++        )
+       ) : (
+         <>
+           {options.length === 0 && (
+@@ -201,15 +244,18 @@
+                 if (presentation === "menu") {
+                   void openInEditor(value);
+                 } else {
++                  browser.select(null);
+                   setPreferredEditor(value);
+                 }
+               }}
+             >
+               <Icon aria-hidden="true" className={getOpenInIconClass(kind)} />
+               <MenuItemLabel>{label}</MenuItemLabel>
+-              {value === preferredEditor && openFavoriteEditorShortcutLabel && (
+-                <MenuShortcut>{openFavoriteEditorShortcutLabel}</MenuShortcut>
+-              )}
++              {!browser.favorite &&
++                value === preferredEditor &&
++                openFavoriteEditorShortcutLabel && (
++                  <MenuShortcut>{openFavoriteEditorShortcutLabel}</MenuShortcut>
++                )}
+             </MenuItem>
+           ))}
+           {remote.mode === "remote-links" && !remoteHintSeen && (
+@@ -229,8 +275,8 @@
+         {primaryOption && (
+           <MenuItem
+             density={presentation === "menu" ? "touch" : "default"}
+-            disabled={!openInCwd || !canOpenEditor || isEditorUnavailable(preferredEditor)}
+-            onClick={() => openInEditor(preferredEditor)}
++            disabled={primaryDisabled}
++            onClick={openPrimary}
+           >
+             <primaryOption.Icon className={cn("size-4", getOpenInIconClass(primaryOption.kind))} />
+             <MenuItemLabel>
+@@ -266,17 +312,9 @@
+       variant={isPanel ? "ghost" : "outline"}
+       part="primary"
+       panel={isPanel}
+-      disabled={
+-        !preferredEditor || !openInCwd || !canOpenEditor || isEditorUnavailable(preferredEditor)
+-      }
++      disabled={primaryDisabled}
+       {...(enableShortcut && !backgroundThread ? { [OPEN_FAVORITE_EDITOR_ATTRIBUTE]: "" } : {})}
+-      onClick={() => {
+-        if (!preferredEditor) return;
+-        const label = editorLabelForPlatform(preferredEditor, navigator.platform);
+-        void openInEditor(preferredEditor).then((opened) => {
+-          if (opened) announce(gt`Opened in ${{ editor: label }}`);
+-        });
+-      }}
++      onClick={openPrimary}
+     >
+       {primaryOption?.Icon ? (
+         <primaryOption.Icon
+Index: b/lib/t3code/apps/web/src/components/chat/OpenInPickerShortcut.ts
+===================================================================
+--- a/lib/t3code/apps/web/src/components/chat/OpenInPickerShortcut.ts
++++ b/lib/t3code/apps/web/src/components/chat/OpenInPickerShortcut.ts
+@@ -7,6 +7,7 @@
+ import { msg } from "gt-react";
+ import { useEffect } from "react";
+ 
++import { useCoderEditors } from "./coderEditors";
+ import { usePreferredEditor } from "../../editorPreferences";
+ import { editorLabelForPlatform } from "../../editorLabels";
+ import { isOpenFavoriteEditorShortcut } from "../../keybindings";
+@@ -65,10 +66,14 @@
+   );
+   // Each chat opens its own checkout, so it hears the chord in the window that shows it only.
+   const view = useOwnerWindow();
++  const browserHref = useCoderEditors(
++    environmentId,
++    remote.mode === "local-exec" ? null : openInCwd,
++  ).favorite?.href;
+ 
+   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes a window keydown listener for the open-in-editor shortcut while enabled
+   useEffect(() => {
+-    if (!enabled || remote.mode === "remote-unavailable") return;
++    if (!enabled || (!browserHref && remote.mode === "remote-unavailable")) return;
+     const handler = (event: globalThis.KeyboardEvent) => {
+       if (
+         event.repeat ||
+@@ -76,7 +81,12 @@
+         !isOpenFavoriteEditorShortcut(event, keybindings)
+       )
+         return;
+-      if (!openInCwd || !preferredEditor) return;
++      if (browserHref) {
++        event.preventDefault();
++        view.open(browserHref, "_blank", "noopener,noreferrer");
++        return;
++      }
++      if (!openInCwd || !preferredEditor || remote.mode === "remote-unavailable") return;
+ 
+       event.preventDefault();
+       const label = editorLabelForPlatform(preferredEditor, navigator.platform);
+@@ -107,6 +117,7 @@
+     return () => view.removeEventListener("keydown", handler);
+   }, [
+     view,
++    browserHref,
+     enabled,
+     environmentId,
+     keybindings,
+Index: b/lib/t3code/apps/web/src/components/chat/coderEditors.test.ts
+===================================================================
+--- /dev/null
++++ b/lib/t3code/apps/web/src/components/chat/coderEditors.test.ts
+@@ -0,0 +1,29 @@
++import { describe, expect, it } from "vite-plus/test";
++import { editorTargets } from "./coderEditorTargets";
++
++describe("Coder browser editor links", () => {
++  const origin = "https://t3code--my-workspace--ceo.mrk.dev.example.com:8443";
++  it.each([true, false])("preserves the proxy and exact path (file=%s)", (file) => {
++    const path = "/home/user/work trees/a+b%#&?/тест:3";
++    const targets = editorTargets(origin, path, file);
++    expect(targets.map((target) => target.slug)).toEqual(["code-server", "vscode-web"]);
++    for (const { href, slug } of targets) {
++      const url = new URL(href);
++      expect(url.origin).toBe(origin.replace("t3code", slug));
++      expect([...url.searchParams]).toEqual([[file ? "file" : "folder", path]]);
++      expect(url.hash).toBe("");
++    }
++  });
++  it("keeps other origins and non-absolute paths unchanged", () => {
++    for (const url of [
++      "null",
++      "t3code://app",
++      "http://localhost:13773",
++      "https://t3code.example.com",
++    ]) {
++      expect(editorTargets(url, "/work")).toEqual([]);
++    }
++    expect(editorTargets(origin, "../relative")).toEqual([]);
++    expect(editorTargets(origin, null)).toEqual([]);
++  });
++});
+Index: b/lib/t3code/apps/web/src/components/chat/coderEditors.ts
+===================================================================
+--- /dev/null
++++ b/lib/t3code/apps/web/src/components/chat/coderEditors.ts
+@@ -0,0 +1,25 @@
++import type { EnvironmentId } from "@t3tools/contracts";
++import * as Schema from "effect/Schema";
++import { useLocalStorage } from "../../hooks/useLocalStorage";
++import { useOwnerWindow } from "../../lib/ownerWindow";
++import { usePrimaryEnvironmentId } from "../../state/environments";
++
++import { editorTargets, slugs } from "./coderEditorTargets";
++const preference = Schema.NullOr(Schema.Literals(slugs));
++type BrowserEditor = (typeof slugs)[number];
++
++// Keep Coder destinations out of the server's EditorId and native editor preference.
++export function useCoderEditors(environmentId: EnvironmentId, path: string | null, file = false) {
++  const view = useOwnerWindow();
++  const primary = usePrimaryEnvironmentId();
++  const [stored, save] = useLocalStorage("astrateam:browser-editor", null, preference);
++  const items = primary === environmentId ? editorTargets(view.location.origin, path, file) : [];
++  const favorite = items.find((item) => item.slug === stored);
++  function open(href: string) {
++    view.open(href, "_blank", "noopener,noreferrer");
++  }
++  function select(slug: BrowserEditor | null) {
++    if (items.length) save(slug);
++  }
++  return { items, favorite, open, select };
++}
+Index: b/lib/t3code/apps/web/src/components/chat/OpenInPicker.browser.test.tsx
+===================================================================
+--- a/lib/t3code/apps/web/src/components/chat/OpenInPicker.browser.test.tsx
++++ b/lib/t3code/apps/web/src/components/chat/OpenInPicker.browser.test.tsx
+@@ -7,6 +7,7 @@
+ import type { RemoteOpenState } from "../../remoteOpen";
+ 
+ const state = vi.hoisted(() => ({
++  coder: false,
+   allowed: new Set<string>(),
+   remote: { mode: "local-exec" } as RemoteOpenState,
+   clientEditors: ["vscode"] as readonly EditorId[],
+@@ -40,6 +41,7 @@
+ }));
+ vi.mock(import("../../state/environments"), async (importOriginal) => ({
+   ...(await importOriginal()),
++  usePrimaryEnvironmentId: () => (state.coder ? selected : primary),
+   useEnvironment: (() => ({ label: "Test host" })) as never,
+ }));
+ vi.mock(import("../../editorPreferences"), async (importOriginal) => {
+@@ -76,6 +78,7 @@
+ const editors: readonly EditorId[] = ["vscode"];
+ 
+ async function setup() {
++  state.coder = false;
+   state.allowed.clear();
+   state.remote = { mode: "local-exec" };
+   state.clientEditors = editors;
+@@ -230,3 +233,67 @@
+     expect(primaryButton().querySelector("svg")).not.toBeNull();
+   });
+ });
++
++vi.mock(import("./coderEditorTargets"), async (importOriginal) => {
++  const actual = await importOriginal();
++  return {
++    ...actual,
++    editorTargets: (_, path, file) =>
++      actual.editorTargets("https://t3code--dev--user.example.org", path, file),
++  };
++});
++
++it("uses the selected Coder app for the visible and hidden picker", async () => {
++  await using fixture = await setup();
++  const {
++    renderPicker,
++    click,
++    byLabel,
++    menuItems,
++    pressOpenFavorite,
++    screen,
++    FavoriteEditorFallback,
++  } = fixture;
++  using open = vi.spyOn(window, "open").mockReturnValue(null);
++  state.coder = true;
++  state.remote = { mode: "remote-links", host: { kind: "ssh-alias", host: "dev" } };
++  await renderPicker(editors, true);
++  await click(byLabel("Choose editor"));
++  await vi.waitFor(() => expect(menuItems().length).toBeGreaterThanOrEqual(3));
++  const web = menuItems().find((item) => item.textContent?.includes("VS Code Web"))!;
++  expect(web.querySelector("svg")).toBeTruthy();
++  await click(web);
++  expect(open).toHaveBeenCalledWith(
++    "https://vscode-web--dev--user.example.org/?folder=%2Fwork%2Fproject",
++    "_blank",
++    "noopener,noreferrer",
++  );
++  expect(document.body.textContent).toContain("Open in VS Code Web");
++  await pressOpenFavorite();
++  expect(open).toHaveBeenCalledTimes(2);
++  await act(async () => screen.rerender(<FavoriteEditorFallback openInCwd="/work/other" />));
++  await pressOpenFavorite();
++  expect(open).toHaveBeenCalledTimes(3);
++  expect(open.mock.lastCall?.[0]).toBe(
++    "https://vscode-web--dev--user.example.org/?folder=%2Fwork%2Fother",
++  );
++  expect(state.openUrl).not.toHaveBeenCalled();
++  expect(state.setPreferred).not.toHaveBeenCalled();
++});
++
++it("returns the panel shortcut to native VS Code after choosing it", async () => {
++  await using fixture = await setup();
++  const { renderPicker, click, byLabel, menuItems, pressOpenFavorite } = fixture;
++  using open = vi.spyOn(window, "open").mockReturnValue(null);
++  state.coder = true;
++  state.remote = { mode: "remote-links", host: { kind: "ssh-alias", host: "dev" } };
++  window.localStorage.setItem("astrateam:browser-editor", JSON.stringify("code-server"));
++  await renderPicker(editors, true);
++  expect(document.body.textContent).toContain("Open in code-server");
++  await click(byLabel("Choose editor"));
++  await vi.waitFor(() => expect(menuItems().length).toBeGreaterThanOrEqual(3));
++  await click(menuItems().find((item) => item.textContent?.trim() === "VS Code")!);
++  await pressOpenFavorite();
++  expect(state.openUrl).toHaveBeenCalledTimes(1);
++  expect(open).not.toHaveBeenCalled();
++});
+Index: b/lib/t3code/apps/web/src/components/chat/coderEditorTargets.ts
+===================================================================
+--- /dev/null
++++ b/lib/t3code/apps/web/src/components/chat/coderEditorTargets.ts
+@@ -0,0 +1,10 @@
++export const slugs = ["code-server", "vscode-web"] as const;
++export function editorTargets(origin: string, path: string | null, file = false) {
++  if (!path?.startsWith("/") || !/^https?:\/\/t3code--[^.]+--[^.]+\./i.test(origin)) return [];
++  return slugs.map((slug) => {
++    const url = new URL("/", origin);
++    url.hostname = url.hostname.replace(/^t3code--/, slug + "--");
++    url.searchParams.set(file ? "file" : "folder", path);
++    return { slug, href: url.href, label: slug === "code-server" ? "code-server" : "VS Code Web" };
++  });
++}

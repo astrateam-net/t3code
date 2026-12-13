@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export QUILTRC="$PWD/.quiltrc"
+src=lib/t3code
+web=$src/apps/web
+export APP_VERSION=0.1.16
+export T3CODE_DESKTOP_UPDATE_REPOSITORY=pingdotgg/t3code T3CODE_WEB_SOURCEMAP=0
+unset VITE_HTTP_URL VITE_WS_URL
+
+if [[ ${1:-} == pop ]]; then
+  exec quilt pop -a
+fi
+if [[ $(git rev-parse ":$src") != "$(git -C "$src" rev-parse HEAD)" ]]; then
+  echo "Run git submodule update --init first" >&2
+  exit 1
+fi
+apply_series() {
+  if [[ ! -s .pc/applied-patches ]]; then
+    git -C "$src" diff --quiet HEAD || { echo "Dirty upstream checkout" >&2; exit 1; }
+    quilt push -a
+  fi
+  diff -u <(quilt series) <(quilt applied)
+}
+case ${1:-} in
+  apply) apply_series ;;
+  install)
+    (cd "$src" && pnpm install --frozen-lockfile --ignore-scripts)
+    node "$web/node_modules/playwright/cli.js" install --only-shell chromium
+    ;;
+  test)
+    apply_series
+    (cd "$src" && pnpm exec effect-tsgo tsc --noEmit -p apps/web)
+    (cd "$web" && pnpm exec vp test run coderEditors.test.ts OpenInPicker.browser.test.tsx)
+    ;;
+  build)
+    apply_series
+    (cd "$web" && pnpm exec vp build)
+    node "$web/scripts/verify-built-boot.ts"
+    mkdir -p dist
+    cp "$src/LICENSE" "$web/dist/LICENSE"
+    file="t3code-web-$APP_VERSION.tar.gz"
+    COPYFILE_DISABLE=1 tar -czf "dist/$file" -C "$web/dist" .
+    (cd dist && shasum -a 256 "$file" > SHA256SUMS)
+    ;;
+  *) echo "Usage: $0 install|apply|test|build|pop" >&2; exit 2 ;;
+esac
