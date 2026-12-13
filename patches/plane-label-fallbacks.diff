@@ -1,0 +1,89 @@
+Index: b/lib/t3code/apps/web/src/components/settings/IssueTrackerSettings.tsx
+===================================================================
+--- a/lib/t3code/apps/web/src/components/settings/IssueTrackerSettings.tsx
++++ b/lib/t3code/apps/web/src/components/settings/IssueTrackerSettings.tsx
+@@ -359,6 +359,7 @@
+     setSaving(false);
+   };
+ 
++  const scopeNames = new Map(tracker.scopes.map((scope) => [scope.key, scope.name]));
+   return (
+     <>
+       <SettingsRow
+@@ -373,9 +374,13 @@
+         // A project bound to another tracker or account keeps that binding; this picker shows it unbound.
+         const value = bound(project.id);
+         const options = issueTrackerScopeOptions(tracker, value);
+-        const selected = value.map(
+-          (key) => tracker.scopes.find((scope) => scope.key === key)?.name ?? key,
+-        );
++        // A saved scope can disappear from discovery if access changes. Keep it removable.
++        const scopeName = (key: string) =>
++          scopeNames.get(key) ??
++          (tracker.tracker === "plane"
++            ? gt`Unavailable selection ${{ number: value.indexOf(key) + 1 }}`
++            : key);
++        const selected = value.map(scopeName);
+         return (
+           <SettingsRow
+             key={project.id}
+@@ -411,7 +416,7 @@
+                     >
+                       <span className="flex items-center gap-2">
+                         <CheckboxMark checked={value.includes(scope.key)} />
+-                        {scope.name}
++                        {scopeName(scope.key)}
+                         {tracker.tracker !== "plane" && ` (${scope.key})`}
+                       </span>
+                     </SelectItem>
+Index: b/lib/t3code/packages/client-runtime/src/workflows.test.ts
+===================================================================
+--- a/lib/t3code/packages/client-runtime/src/workflows.test.ts
++++ b/lib/t3code/packages/client-runtime/src/workflows.test.ts
+@@ -18,6 +18,7 @@
+   workflowChip,
+   workflowFlowFocus,
+   workflowPausedBeat,
++  workflowReferenceLabel,
+   workflowRunInvolves,
+   workflowRunLists,
+   workflowRunNow,
+@@ -78,6 +79,20 @@
+   thread: null,
+ });
+ 
++describe("workflowReferenceLabel", () => {
++  it("uses the Plane issue title until a public key is available", () => {
++    const key = "12345678-1234-4123-a123-123456789012";
++    const address = { projectId: "local-project", tracker: "plane", scope: "operations", key };
++    const reference = { kind: "issue", key, address, title: "Check invoices", url: null };
++    expect(workflowReferenceLabel(reference)).toBe("Check invoices");
++    expect(workflowReferenceLabel({ ...reference, title: "" })).toBe("Plane");
++    expect(workflowReferenceLabel({ ...reference, address: { ...address, key: "OPS-42" } })).toBe(
++      "OPS-42",
++    );
++    expect(reference.address.key).toBe(key);
++  });
++});
++
+ describe("groupWorkflowRuns", () => {
+   const registered = [
+     { name: "release", version: 1, triggers: ["webhook tags"] },
+Index: b/lib/t3code/packages/client-runtime/src/workflows.ts
+===================================================================
+--- a/lib/t3code/packages/client-runtime/src/workflows.ts
++++ b/lib/t3code/packages/client-runtime/src/workflows.ts
+@@ -996,6 +996,13 @@
+   const pullRequest = workflowReferencePullRequest(reference);
+   if (pullRequest !== null) return `#${pullRequest.number}`;
+   const issue = workflowReferenceIssue(reference);
++  // Plane addresses store the work item's UUID. The chip can still use a known public key.
++  if (
++    issue?.tracker === "plane" &&
++    /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(issue.key)
++  ) {
++    return reference.title.trim() || "Plane";
++  }
+   if (issue !== null) return /^\d+$/.test(issue.key) ? `#${issue.key}` : issue.key;
+   if (reference.title !== "") return reference.title;
+   const url = reference.url === null ? null : parseUrl(reference.url);

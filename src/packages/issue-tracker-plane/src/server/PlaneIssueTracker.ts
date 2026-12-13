@@ -5,6 +5,7 @@ import type {
   TrackerIssueSummary,
 } from "@t3tools/source-control-core/server/IssueTracker";
 import * as DateTime from "effect/DateTime";
+import { toMarkdown } from "./markdown.ts";
 import {
   account,
   type Connection,
@@ -102,31 +103,36 @@ async function metadata({ client, workspace, site }: Connection, project: string
 }
 
 async function comments(
-  { client, workspace }: Connection,
+  connection: Connection,
   project: string,
   key: string,
   actor: (id: string) => IssueActor,
   cursor?: string,
 ) {
+  const { client, workspace } = connection;
   const params = { limit: 50, per_page: 50, order_by: "-created_at", cursor };
   const page = await client.workItems.comments.list(workspace, project, key, params);
   return {
-    comments: page.results
-      .flatMap((c) => {
-        const id = c.actor || c.created_by;
-        return !c.created_at || c.deleted_at
-          ? []
-          : [
-              {
-                id: c.id,
-                author: id ? actor(id) : null,
-                body: c.comment_stripped ?? "",
-                createdAt: DateTime.formatIso(DateTime.makeUnsafe(c.created_at)),
-                url: null,
-                internal: c.access === "INTERNAL",
-              },
-            ];
-      })
+    comments: (
+      await Promise.all(
+        page.results.map(async (c) => {
+          const id = c.actor || c.created_by;
+          return !c.created_at || c.deleted_at
+            ? []
+            : [
+                {
+                  id: c.id,
+                  author: id ? actor(id) : null,
+                  body: await toMarkdown(c.comment_html, c.comment_stripped, connection),
+                  createdAt: DateTime.formatIso(DateTime.makeUnsafe(c.created_at)),
+                  url: null,
+                  internal: c.access === "INTERNAL",
+                },
+              ];
+        }),
+      )
+    )
+      .flat()
       .reverse(),
     nextCursor: next(page, cursor),
     total: page.total_count,
@@ -212,7 +218,7 @@ export function make(request: Request): StandaloneIssueTrackerApi {
         const page = await comments(connection, projectId, key, meta.actor).catch(() => null);
         return {
           ...summary,
-          body: item.description_stripped ?? "",
+          body: await toMarkdown(item.description_html, item.description_stripped, connection),
           viewer: toActor(viewer).login,
           commentAudiences: true,
           viewerPermissions: {

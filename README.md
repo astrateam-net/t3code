@@ -29,9 +29,11 @@ text to every selected provider. Search by text, issue key or number. Prefix a
 Plane expression with `pql:`, for example `pql: id = "OPS-42"`. Plane applies
 the query and selected filters before pagination.
 
-T3 can create issues, change titles and plain text descriptions, update states,
+T3 can create issues, change titles and Markdown descriptions, update states,
 manage labels and assignees, and post comments. Comments default to internal.
-Edit rich descriptions in Plane to preserve formatting. Agent writes require
+T3 renders Plane descriptions and comments as Markdown. Edit content with
+native attachments or mentions in Plane to preserve it. Refresh the issue
+if a temporary image URL has expired. Agent writes require
 `source-control:write` and the connected account's permissions. For a specific
 issue across multiple projects, use its full Plane URL.
 

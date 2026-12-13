@@ -88,7 +88,7 @@ describe("Plane writes", () => {
           items,
           {
             name: "Check quotes",
-            description_html: "<p>&lt;x&gt; &amp; y<br>next</p>",
+            description_html: "<p>&#x3C;x> &#x26; y\r\nnext</p>",
             labels: [label],
             assignees: [member],
           },
@@ -120,11 +120,7 @@ describe("Plane writes", () => {
       yield* api.comment({ ...target, body: "<private>" });
       yield* api.comment({ ...target, body: "Ready", audience: "public" });
       expect(server.calls).toEqual([
-        [
-          "POST",
-          `${detail}comments/`,
-          { comment_html: "<p>&lt;private&gt;</p>", access: "INTERNAL" },
-        ],
+        ["POST", `${detail}comments/`, { comment_html: "&#x3C;private>", access: "INTERNAL" }],
         ["POST", `${detail}comments/`, { comment_html: "<p>Ready</p>", access: "EXTERNAL" }],
       ]);
     }),
@@ -134,7 +130,7 @@ describe("Plane writes", () => {
     Effect.gen(function* () {
       using server = stubPlane({
         ...item,
-        description_html: "<p><strong>Keep</strong></p>",
+        description_html: "<p><mention-component>Keep</mention-component></p>",
         state,
       });
       const api = yield* writes;

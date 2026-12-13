@@ -69,13 +69,26 @@ describe("Plane issue tracker", () => {
               { id: "buyer", display_name: "Ari" },
               { id: "other", display_name: "Ari" },
             ]);
+          if (path.endsWith(`/assets/${moduleId}/`))
+            return Response.json({
+              asset_id: moduleId,
+              asset_url: "https://assets.example.org/pic.png",
+            });
           if (path.endsWith("/comments/"))
             return Response.json(
-              page([{ id: "reply", actor: "buyer", created_at: date, comment_stripped: "Ready" }]),
+              page([
+                {
+                  id: "reply",
+                  actor: "buyer",
+                  created_at: date,
+                  comment_html: "<p><strong>Ready</strong></p>",
+                },
+              ]),
             );
           if (path.endsWith(`/${key}/`))
             return Response.json({
               ...item,
+              description_html: `<h2>Quotes</h2><ul><li><a href="/bid">Review</a></li></ul><image-component src="${moduleId}"></image-component>`,
               assignees: [{ id: "guest", display_name: "Guest buyer" }, { id: "buyer" }],
               labels: [{ id: "label", name: "Budget" }],
               state: { id: "review" },
@@ -134,14 +147,16 @@ describe("Plane issue tracker", () => {
         expect(byModule.nextCursor).toBe("cursor2");
         const detail = yield* api.getIssue(target);
         expect(detail).toMatchObject({
-          body: "Check both quotes.",
+          body: expect.stringContaining("## Quotes"),
           viewer: "Ari",
           assignees: [{ login: "Guest buyer" }, { login: "Ari" }],
           labels: [{ name: "Budget" }],
           state: { name: "In review" },
-          comments: [{ body: "Ready", author: { login: "Ari" } }],
+          comments: [{ body: "**Ready**", author: { login: "Ari" } }],
           viewerPermissions: { edit: false, comment: false },
         });
+        expect(detail.body).toContain("[Review](https://plane.example.org/bid)");
+        expect(detail.body).toContain("![](https://assets.example.org/pic.png)");
         expect(api.parseIssueUrl(new URL(detail.url))).toEqual({
           host: "plane",
           workspace: probe.workspace,
