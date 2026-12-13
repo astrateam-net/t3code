@@ -59,9 +59,9 @@ async function metadata({ client, workspace, site }: Connection, project: string
   const byId = new Map(members.map((member) => [member.id, member]));
   // Plane may expand a user in detail responses even when the list uses IDs.
   const actor = (user: string | User) => {
-    if (typeof user === "string") return toActor(byId.get(user));
+    if (typeof user === "string") return toActor(byId.get(user), site);
     const member = user.id ? byId.get(user.id) : undefined;
-    return toActor(member ? { ...member, ...user } : user);
+    return toActor(member ? { ...member, ...user } : user, site);
   };
   const refId = (value: string | { id: string }) => (typeof value === "string" ? value : value.id);
   function summary(item: WorkItemBase): TrackerIssueSummary {
@@ -126,7 +126,6 @@ async function comments(
                   body: await toMarkdown(c.comment_html, c.comment_stripped, connection),
                   createdAt: DateTime.formatIso(DateTime.makeUnsafe(c.created_at)),
                   url: null,
-                  internal: c.access === "INTERNAL",
                 },
               ];
         }),
@@ -169,7 +168,6 @@ export function make(request: Request): StandaloneIssueTrackerApi {
       linkedPullRequests: false,
       events: false,
       search: true,
-      internalComments: true,
     },
     probeCredential: (credential) =>
       request(
@@ -220,7 +218,6 @@ export function make(request: Request): StandaloneIssueTrackerApi {
           ...summary,
           body: await toMarkdown(item.description_html, item.description_stripped, connection),
           viewer: toActor(viewer).login,
-          commentAudiences: true,
           viewerPermissions: {
             edit: writable,
             setState: writable,

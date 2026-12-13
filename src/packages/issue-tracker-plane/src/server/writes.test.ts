@@ -113,7 +113,7 @@ describe("Plane writes", () => {
     }),
   );
 
-  it.effect("keeps notes internal unless the sender selects public", () =>
+  it.effect("keeps project comments private even with a stale public audience", () =>
     Effect.gen(function* () {
       using server = stubPlane();
       const api = yield* writes;
@@ -121,7 +121,7 @@ describe("Plane writes", () => {
       yield* api.comment({ ...target, body: "Ready", audience: "public" });
       expect(server.calls).toEqual([
         ["POST", `${detail}comments/`, { comment_html: "&#x3C;private>", access: "INTERNAL" }],
-        ["POST", `${detail}comments/`, { comment_html: "<p>Ready</p>", access: "EXTERNAL" }],
+        ["POST", `${detail}comments/`, { comment_html: "<p>Ready</p>", access: "INTERNAL" }],
       ]);
     }),
   );

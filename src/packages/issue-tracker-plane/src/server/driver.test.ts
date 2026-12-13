@@ -66,7 +66,7 @@ describe("Plane issue tracker", () => {
             return Response.json(page([{ id: "label", name: "Budget" }]));
           if (path.endsWith("/project-members/"))
             return Response.json([
-              { id: "buyer", display_name: "Ari" },
+              { id: "buyer", display_name: "Ari", avatar_url: "/api/assets/avatar" },
               { id: "other", display_name: "Ari" },
             ]);
           if (path.endsWith(`/assets/${moduleId}/`))
@@ -79,6 +79,7 @@ describe("Plane issue tracker", () => {
               page([
                 {
                   id: "reply",
+                  access: "INTERNAL",
                   actor: "buyer",
                   created_at: date,
                   comment_html: "<p><strong>Ready</strong></p>",
@@ -146,6 +147,10 @@ describe("Plane issue tracker", () => {
         }
         expect(byModule.nextCursor).toBe("cursor2");
         const detail = yield* api.getIssue(target);
+        expect(api.capabilities.internalComments).not.toBe(true);
+        expect(detail.commentAudiences).not.toBe(true);
+        expect(detail.comments[0]?.internal).not.toBe(true);
+        expect(detail.comments[0]?.author?.avatarUrl).toBe(`${site}/api/assets/avatar`);
         expect(detail).toMatchObject({
           body: expect.stringContaining("## Quotes"),
           viewer: "Ari",

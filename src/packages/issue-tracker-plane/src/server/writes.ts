@@ -178,7 +178,8 @@ export function makeWrites(request: Request): Writes {
           item.id,
           {
             comment_html: toPlaneHtml(input.body),
-            access: input.audience === "public" ? "EXTERNAL" : "INTERNAL",
+            // T3 posts ordinary project comments. A stale audience choice must never publish one.
+            access: "INTERNAL",
           },
         );
       }),
@@ -225,7 +226,7 @@ export function makeWrites(request: Request): Writes {
           ),
           assignees: members.flatMap((member) => {
             if (!member.id || !uuid.test(member.id)) return [];
-            const actor = toActor(member);
+            const actor = toActor(member, connection.site);
             if (
               query &&
               ![actor.login, actor.name, member.email].some((value) =>
