@@ -1,0 +1,34 @@
+--- a/lib/t3code/packages/contracts/src/issue.ts
++++ b/lib/t3code/packages/contracts/src/issue.ts
+@@ -132,6 +132,8 @@
+   assignees: Schema.Array(IssueActor),
+   labels: Schema.Array(IssueLabel),
+   commentCount: NonNegativeInt,
++  /** False if the tracker omits counts on list rows and no recent total is available. */
++  commentCountKnown: Schema.optional(Schema.Boolean),
+ });
+ export type IssueSummary = typeof IssueSummary.Type;
+ 
+--- a/lib/t3code/apps/server/src/mcp/toolkits/issues/tools.ts
++++ b/lib/t3code/apps/server/src/mcp/toolkits/issues/tools.ts
+@@ -152,7 +152,8 @@
+   assignees: Schema.Array(Schema.String),
+   labels: Schema.Array(Schema.String),
+   updatedAt: Schema.String,
+-  commentCount: Schema.Int,
++  /** Null when the provider did not return a total. Read the issue to load comments. */
++  commentCount: Schema.NullOr(Schema.Int),
+ });
+ export type IssueEntry = typeof IssueEntry.Type;
+ 
+--- a/lib/t3code/apps/server/src/mcp/toolkits/issues/handlers.ts
++++ b/lib/t3code/apps/server/src/mcp/toolkits/issues/handlers.ts
+@@ -186,7 +186,7 @@
+             assignees: entry.assignees.map((actor) => actor.login),
+             labels: entry.labels.map((label) => label.name),
+             updatedAt: entry.updatedAt,
+-            commentCount: entry.commentCount,
++            commentCount: entry.commentCountKnown === false ? null : entry.commentCount,
+           })),
+           nextCursors: result.nextCursors,
+           errors: result.errors.map((error) => ({

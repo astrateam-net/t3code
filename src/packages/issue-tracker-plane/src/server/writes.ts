@@ -1,4 +1,5 @@
 import type { StandaloneIssueTrackerApi } from "@t3tools/source-control-core/server/IssueTracker";
+import { recordCommentCreated, recordCommentTotal } from "./counts.ts";
 import { needsPlaneEditor, toPlaneHtml } from "./markdown.ts";
 
 import {
@@ -153,6 +154,7 @@ export function makeWrites(request: Request): Writes {
             "Unexpected creation result. Check Plane before retrying.",
           );
         }
+        recordCommentTotal(client, item.id, 0);
         return {
           key: item.id,
           displayKey: `${info.identifier}-${item.sequence_id}`,
@@ -191,6 +193,7 @@ export function makeWrites(request: Request): Writes {
             access: "INTERNAL",
           },
         );
+        recordCommentCreated(connection.client, item.id);
       }),
 
     setState: (input) =>

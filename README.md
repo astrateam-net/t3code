@@ -37,6 +37,13 @@ if a temporary image URL has expired. Agent writes require
 `source-control:write` and the connected account's permissions. For a specific
 issue across multiple projects, use its full Plane URL.
 
+Agent links use stable Plane IDs. To unlink, pass the issue number, UUID or saved URL.
+Plane lists may omit comment totals. In that case `list_issues` returns `null`
+until a detail read or creation establishes the total. Observed totals expire
+after one minute. The adapter shares concurrent reads and caches project metadata
+per connection. It retries throttled reads at most twice within a five-second
+wait budget and never replays writes automatically.
+
 ## Open in
 
 On the primary environment at `https://t3code--WORKSPACE--OWNER.PROXY/`,
@@ -54,11 +61,11 @@ environments, direct LAN access and desktop retain their own editor behavior.
 
 ## Download
 
-The [AstraTeam release](https://github.com/astrateam-net/t3code/releases/tag/v0.1.16-at.5)
+The [AstraTeam release](https://github.com/astrateam-net/t3code/releases/tag/v0.1.16-at.6)
 targets T3 Code v0.1.16. Download into an empty directory and verify both archives.
 
 ```sh
-base=https://github.com/astrateam-net/t3code/releases/download/v0.1.16-at.5
+base=https://github.com/astrateam-net/t3code/releases/download/v0.1.16-at.6
 for file in SHA256SUMS t3code-web-0.1.16.tar.gz astra-plane-0.1.16-linux-x64.tar.gz; do
   curl -fsSLO "$base/$file" || exit 1
 done

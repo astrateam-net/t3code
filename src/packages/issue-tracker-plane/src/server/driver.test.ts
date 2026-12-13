@@ -173,6 +173,11 @@ describe("Plane issue tracker", () => {
         });
         const human = yield* api.getIssue({ ...target, scope: project, key: "ops-42" });
         expect(human.key).toBe(key);
+        const before = paths.length;
+        yield* api.getIssue({ ...target, scope: project, key: "OPS-42" });
+        const repeated = paths.slice(before).filter((path) => !path.includes("/assets/"));
+        expect(repeated).toHaveLength(2);
+        expect(repeated.every((path) => path.includes(`/work-items/${key}/`))).toBe(true);
         const mismatch = yield* Effect.flip(
           api.getIssue({ ...target, scope: project, key: "OTHER-42" }),
         );
