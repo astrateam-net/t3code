@@ -93,7 +93,14 @@ Index: b/lib/t3code/apps/web/src/components/chat/OpenInPicker.tsx
        ) : (
          <>
            {options.length === 0 && (
-@@ -207,9 +250,11 @@
+@@ -201,15 +244,18 @@
+                 if (presentation === "menu") {
+                   void openInEditor(value);
+                 } else {
++                  browser.select(null);
+                   setPreferredEditor(value);
+                 }
+               }}
              >
                <Icon aria-hidden="true" className={getOpenInIconClass(kind)} />
                <MenuItemLabel>{label}</MenuItemLabel>
@@ -108,7 +115,7 @@ Index: b/lib/t3code/apps/web/src/components/chat/OpenInPicker.tsx
              </MenuItem>
            ))}
            {remote.mode === "remote-links" && !remoteHintSeen && (
-@@ -229,8 +274,8 @@
+@@ -229,8 +275,8 @@
          {primaryOption && (
            <MenuItem
              density={presentation === "menu" ? "touch" : "default"}
@@ -119,7 +126,7 @@ Index: b/lib/t3code/apps/web/src/components/chat/OpenInPicker.tsx
            >
              <primaryOption.Icon className={cn("size-4", getOpenInIconClass(primaryOption.kind))} />
              <MenuItemLabel>
-@@ -266,17 +311,9 @@
+@@ -266,17 +312,9 @@
        variant={isPanel ? "ghost" : "outline"}
        part="primary"
        panel={isPanel}
@@ -281,7 +288,7 @@ Index: b/lib/t3code/apps/web/src/components/chat/OpenInPicker.browser.test.tsx
    state.allowed.clear();
    state.remote = { mode: "local-exec" };
    state.clientEditors = editors;
-@@ -230,3 +233,50 @@
+@@ -230,3 +233,67 @@
      expect(primaryButton().querySelector("svg")).not.toBeNull();
    });
  });
@@ -331,6 +338,23 @@ Index: b/lib/t3code/apps/web/src/components/chat/OpenInPicker.browser.test.tsx
 +  );
 +  expect(state.openUrl).not.toHaveBeenCalled();
 +  expect(state.setPreferred).not.toHaveBeenCalled();
++});
++
++it("returns the panel shortcut to native VS Code after choosing it", async () => {
++  await using fixture = await setup();
++  const { renderPicker, click, byLabel, menuItems, pressOpenFavorite } = fixture;
++  using open = vi.spyOn(window, "open").mockReturnValue(null);
++  state.coder = true;
++  state.remote = { mode: "remote-links", host: { kind: "ssh-alias", host: "dev" } };
++  window.localStorage.setItem("astrateam:browser-editor", JSON.stringify("code-server"));
++  await renderPicker(editors, true);
++  expect(document.body.textContent).toContain("Open in code-server");
++  await click(byLabel("Choose editor"));
++  await vi.waitFor(() => expect(menuItems().length).toBeGreaterThanOrEqual(3));
++  await click(menuItems().find((item) => item.textContent?.trim() === "VS Code")!);
++  await pressOpenFavorite();
++  expect(state.openUrl).toHaveBeenCalledTimes(1);
++  expect(open).not.toHaveBeenCalled();
 +});
 Index: b/lib/t3code/apps/web/src/components/chat/coderEditorTargets.ts
 ===================================================================
