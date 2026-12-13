@@ -1,0 +1,213 @@
+Index: b/lib/t3code/apps/server/src/issue/IssueService.ts
+===================================================================
+--- a/lib/t3code/apps/server/src/issue/IssueService.ts
++++ b/lib/t3code/apps/server/src/issue/IssueService.ts
+@@ -198,7 +198,9 @@
+   {
+     readonly list: (input: IssueListInput) => Effect.Effect<IssueListResult, IssueError>;
+     readonly detail: (input: IssueDetailInput) => Effect.Effect<IssueDetail, IssueError>;
+-    readonly linkMetadata: (input: IssueRef) => Effect.Effect<TrackerIssueLink, IssueError>;
++    readonly linkMetadata: (
++      input: IssueRef,
++    ) => Effect.Effect<TrackerIssueLink & { readonly key: string }, IssueError>;
+     readonly comments: (
+       input: IssueCommentsPageInput,
+     ) => Effect.Effect<IssueCommentsPage, IssueError>;
+@@ -678,7 +680,13 @@
+           scope: project.scope,
+           key: input.key,
+         }).pipe(
+-          Effect.map(({ title, url, displayKey }) => ({ title, url, displayKey })),
++          // Full issue reads can resolve a display key to a stable tracker ID.
++          Effect.map((issue) => ({
++            key: "key" in issue && typeof issue.key === "string" ? issue.key : input.key,
++            title: issue.title,
++            url: issue.url,
++            displayKey: issue.displayKey,
++          })),
+           Effect.mapError(toIssueError("detail")),
+         );
+       }),
+Index: b/lib/t3code/apps/server/src/mcp/toolkits/issues/handlers.test.ts
+===================================================================
+--- a/lib/t3code/apps/server/src/mcp/toolkits/issues/handlers.test.ts
++++ b/lib/t3code/apps/server/src/mcp/toolkits/issues/handlers.test.ts
+@@ -8,6 +8,7 @@
+   type OrchestrationProjectShell,
+   type ThreadIssueLink,
+   SourceControlProviderKind,
++  threadIssueKeysEqual,
+ } from "@t3tools/contracts";
+ import { describe, expect, it } from "@effect/vitest";
+ import * as PlaneDriver from "@t3tools/issue-tracker-plane/server/driver";
+@@ -184,7 +185,8 @@
+         Ref.update(links, (recorded) => [...recorded, input]).pipe(
+           Effect.as({ alreadyLinked: false }),
+         ),
+-      unlink: () => Effect.succeed({ wasLinked: true }),
++      unlink: ({ key }) =>
++        Effect.succeed({ wasLinked: issues.some((link) => threadIssueKeysEqual(link, key)) }),
+     }),
+     McpToolAccessTestkit.liveThreadsLayer,
+   );
+@@ -305,6 +307,21 @@
+           case projectPath + "labels/":
+           case projectPath + `work-items/${key}/comments/`:
+             return Response.json({ results: [], next_page_results: false, total_count: 0 });
++          case projectPath + "work-items/":
++            return Response.json({
++              results: [
++                {
++                  id: key,
++                  project: scope,
++                  sequence_id: 42,
++                  name: title,
++                  created_at: detail.createdAt,
++                  updated_at: detail.updatedAt,
++                },
++              ],
++              next_page_results: false,
++            });
++          case "/api/v1/workspaces/business/work-items/OPS-42/":
+           case projectPath + `work-items/${key}/`:
+             return Response.json({
+               id: key,
+@@ -347,6 +364,9 @@
+       );
+       const harness = yield* makeHarness([], issueLayer);
+       const ref = { projectId: PROJECT_ID, tracker, host: "plane", scope, key };
++      expect(yield* harness.call("list_issues", { projectId: PROJECT_ID })).toMatchObject({
++        issues: [{ commentCount: null }],
++      });
+       expect(yield* harness.call("link_issue", { url })).toEqual({
+         ...ref,
+         url,
+@@ -360,6 +380,40 @@
+           ([request]) => new URL(String(request)).pathname === projectPath + `work-items/${key}/`,
+         ),
+       ).toHaveLength(1);
++      expect(yield* harness.call("link_issue", { key: "OPS-42" })).toEqual({
++        ...ref,
++        url,
++        alreadyLinked: false,
++      });
++      expect((yield* Ref.get(harness.links))[1]?.ref).toEqual(ref);
++      const link: ThreadIssueLink = {
++        ...ref,
++        url,
++        source: "agent",
++        linkedAt: detail.createdAt,
++        displayKey: "OPS-42",
++        title,
++      };
++      const legacy = yield* makeHarness([{ ...link, key: "OPS-42" }], issueLayer);
++      expect(yield* legacy.call("link_issue", { key })).toMatchObject({ alreadyLinked: true });
++      expect(yield* legacy.call("unlink_issue", { key })).toMatchObject({ wasLinked: true });
++      expect(yield* harness.call("list_issues", { projectId: PROJECT_ID })).toMatchObject({
++        issues: [{ commentCount: 0 }],
++      });
++      const linked = yield* makeHarness([link], issueLayer);
++      http.mockClear();
++      for (const params of [{ key: "OPS-42" }, { key: "ops-42" }, { key }, { url }]) {
++        expect(yield* linked.call("unlink_issue", params)).toEqual({
++          ...ref,
++          url,
++          wasLinked: true,
++        });
++      }
++      const other = yield* makeHarness([{ ...link, scope: "other-project" }], issueLayer);
++      expect(yield* other.call("unlink_issue", { key: "OPS-42" })).toMatchObject({
++        wasLinked: false,
++      });
++      expect(http).not.toHaveBeenCalled();
+     }),
+   );
+ 
+Index: b/lib/t3code/apps/server/src/mcp/toolkits/issues/handlers.ts
+===================================================================
+--- a/lib/t3code/apps/server/src/mcp/toolkits/issues/handlers.ts
++++ b/lib/t3code/apps/server/src/mcp/toolkits/issues/handlers.ts
+@@ -129,7 +129,7 @@
+   });
+ 
+   /** Without a URL when the issue was named by key and never read: an empty one is not reusable. */
+-  const identityOf = (target: ResolvedTarget) => ({
++  const identityOf = (target: Omit<ResolvedTarget, "writable">) => ({
+     projectId: target.projectId,
+     tracker: target.tracker,
+     host: target.host,
+@@ -283,33 +283,65 @@
+         }
+         // Reading the issue proves it exists and names it for the thread's row.
+         const issue = target.issue ?? (yield* issues.linkMetadata(refOf(target)));
++        const canonical = target.tracker === "plane" ? { ...target, key: issue.key } : target;
+         const url = target.url ?? issue.url;
++        // Older Plane links sometimes stored the display number as their key.
++        if (
++          target.tracker === "plane" &&
++          thread.issues?.some(
++            (link) =>
++              link.url === issue.url && threadIssueKeysEqual(link, { ...canonical, key: link.key }),
++          )
++        ) {
++          return { ...identityOf(canonical), url, alreadyLinked: true };
++        }
+         const { alreadyLinked } = yield* threadIssues
+           .link({
+             threadId: thread.id,
+-            ref: refOf(target),
++            ref: refOf(canonical),
+             url,
+             displayKey: issue.displayKey,
+             title: issue.title,
+             source: "agent",
+           })
+           .pipe(Effect.catchCause(linkFailure));
+-        return { ...identityOf(target), url, alreadyLinked };
++        return { ...identityOf(canonical), url, alreadyLinked };
+       }),
+     ),
+     unlink_issue: writesThread((input) =>
+       Effect.gen(function* () {
+         const thread = yield* requireThread(input.threadId);
+-        const target = yield* resolveTarget({
+-          ...input,
+-          projectId: input.projectId ?? thread.projectId,
+-        });
+-        const existing = (thread.issues ?? []).find((link) => threadIssueKeysEqual(link, target));
++        const links = thread.issues ?? [];
++        // Removing a known link is local, even when the tracker is rate limited.
++        const saved = links.find((link) => link.tracker === "plane" && link.url === input.url);
++        const target =
++          saved ??
++          (yield* resolveTarget({
++            ...input,
++            projectId: input.projectId ?? thread.projectId,
++          }));
++        let existing = saved ?? links.find((link) => threadIssueKeysEqual(link, target));
++        if (!existing && target.tracker === "plane" && input.url === undefined) {
++          // A Plane number is an alias only within the selected tracker, host and scope.
++          const matches = links.filter(
++            (link) =>
++              (link.displayKey.toLowerCase() === target.key.toLowerCase() ||
++                link.url.split("/").filter(Boolean).at(-1) === target.key) &&
++              threadIssueKeysEqual(link, { ...target, key: link.key }),
++          );
++          if (matches.length > 1) {
++            return yield* new IssueOperationError({
++              operation: "unlink",
++              detail: "More than one linked issue has this number. Use the issue URL.",
++            });
++          }
++          existing = matches[0];
++        }
+         if (existing === undefined) return { ...identityOf(target), wasLinked: false };
+         const { wasLinked } = yield* threadIssues
+-          .unlink({ threadId: thread.id, key: target })
++          .unlink({ threadId: thread.id, key: existing })
+           .pipe(Effect.catchCause(linkFailure));
+-        return { ...identityOf(target), url: existing.url, wasLinked };
++        return { ...identityOf(existing), wasLinked };
+       }),
+     ),
+     list_thread_issues: McpToolAccess.reads((input) =>

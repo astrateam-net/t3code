@@ -14,6 +14,7 @@ import { IssueTrackerHost } from "@t3tools/source-control-core/server/IssueTrack
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { PlaneReads } from "./reads.ts";
 import { parseScope } from "./scopes.ts";
 
 const isTrackerError = Schema.is(IssueTrackerError);
@@ -58,6 +59,7 @@ function toError(operation: string, error: unknown) {
 // SDK v1 uses global Axios defaults. Keep the SDK paths and authentication but
 // never forward X-API-Key through redirects, or alter another account's transport.
 class PlaneTransport extends BaseResource {
+  private readonly reads = new PlaneReads();
   override async get<T>(path: string, params?: Record<string, unknown>): Promise<T> {
     return this.send<T>("GET", path, undefined, params);
   }
@@ -77,18 +79,25 @@ class PlaneTransport extends BaseResource {
     for (const [key, value] of Object.entries(params ?? {})) {
       if (value != null) url.searchParams.set(key, String(value));
     }
-    // oxlint-disable-next-line effecttsgo/global-fetch -- The SDK expects a Promise transport with explicit redirect denial.
-    const response = await fetch(url, {
-      method,
-      headers: { ...this.getHeaders(), "Content-Type": "application/json" },
-      ...(data === undefined ? {} : { body: JSON.stringify(data) }),
-      redirect: "error",
-      signal: AbortSignal.timeout(15_000),
-    });
+    const load = () => this.fetchJson<T>(method, url, data);
+    return method === "GET" ? this.reads.read(url, load) : load();
+  }
+  private async fetchJson<T>(method: string, url: URL, data?: unknown): Promise<T> {
+    const response = await this.reads.send(method, () =>
+      // oxlint-disable-next-line effecttsgo/global-fetch -- The SDK expects a Promise transport with explicit redirect denial.
+      fetch(url, {
+        method,
+        headers: { ...this.getHeaders(), "Content-Type": "application/json" },
+        ...(data === undefined ? {} : { body: JSON.stringify(data) }),
+        redirect: "error",
+        signal: AbortSignal.timeout(15_000),
+      }),
+    );
     if (!response.ok) {
       await response.body?.cancel();
       throw new HttpError("Plane request failed", response.status);
     }
+    if (method !== "GET") this.reads.afterWrite();
     if (response.status === 204) return undefined as T;
     return (await response.json()) as T;
   }
@@ -128,7 +137,12 @@ function connect(credential: IssueTrackerCredential) {
     });
   }
   const site = origin.origin === "https://api.plane.so" ? "https://app.plane.so" : origin.origin;
-  return { client, workspace, site };
+  return {
+    client,
+    workspace,
+    site,
+    identifiers: new Map<string, { id: string; expires: number }>(),
+  };
 }
 
 export type Connection = ReturnType<typeof connect>;
@@ -180,18 +194,45 @@ export async function collect<T>(
   return results;
 }
 
-export async function resolveKey({ client, workspace }: Connection, scope: string, key: string) {
+export async function resolveKey(
+  { client, workspace, identifiers }: Connection,
+  scope: string,
+  key: string,
+) {
   const { projectId } = parseScope(scope);
   if (uuid.test(key)) return key;
   if (/^[A-Za-z0-9_][A-Za-z0-9_-]*-[1-9][0-9]*$/.test(key)) {
-    const item = await client.workItems.retrieveByIdentifier(workspace, key.toUpperCase());
-    if (item.project === projectId && uuid.test(item.id)) return item.id;
+    const name = key.toUpperCase();
+    const cacheKey = `${projectId}/${name}`;
+    const entry = identifiers.get(cacheKey);
+    if (entry && entry.expires > Date.now()) return entry.id;
+    const item = await client.workItems.retrieveByIdentifier(workspace, name);
+    if (item.project === projectId && uuid.test(item.id)) {
+      if (identifiers.size >= 512) identifiers.delete(identifiers.keys().next().value ?? "");
+      identifiers.set(cacheKey, { id: item.id, expires: Date.now() + 300_000 });
+      return item.id;
+    }
   }
   throw failure("resolveKey", "not-found", "The issue does not belong to this Plane project.");
 }
 
 export const make = Effect.gen(function* () {
   const host = yield* IssueTrackerHost;
+  // Driver instances can serve several accounts. Reuse only an exact credential match.
+  const connections: { credential: IssueTrackerCredential; connection: Connection }[] = [];
+  function connectionFor(current: IssueTrackerCredential) {
+    const match = connections.find(
+      ({ credential }) =>
+        credential.token === current.token &&
+        credential.fields.baseUrl === current.fields.baseUrl &&
+        credential.fields.workspace === current.fields.workspace,
+    );
+    if (match) return match.connection;
+    const connection = connect(current);
+    if (connections.length >= 8) connections.shift();
+    connections.push({ credential: current, connection });
+    return connection;
+  }
   function request<A>(
     operation: string,
     run: (connection: Connection) => Promise<A>,
@@ -204,7 +245,7 @@ export const make = Effect.gen(function* () {
           try: async () => {
             if (Option.isNone(option))
               throw failure(operation, "unauthenticated", "Connect Plane in Settings.");
-            return run(connect(option.value));
+            return run(probe ? connect(option.value) : connectionFor(option.value));
           },
           catch: (error) => toError(operation, error),
         }),

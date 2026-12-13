@@ -5,6 +5,7 @@ import type {
   TrackerIssueSummary,
 } from "@t3tools/source-control-core/server/IssueTracker";
 import * as DateTime from "effect/DateTime";
+import { commentTotal, recordCommentTotal } from "./counts.ts";
 import { toMarkdown } from "./markdown.ts";
 import {
   account,
@@ -66,6 +67,11 @@ async function metadata({ client, workspace, site }: Connection, project: string
   const refId = (value: string | { id: string }) => (typeof value === "string" ? value : value.id);
   function summary(item: WorkItemBase): TrackerIssueSummary {
     if (!uuid.test(item.id) || item.project !== project) throw new Error("Invalid Plane item");
+    const count = commentTotal(
+      client,
+      item.id,
+      "comment_count" in item ? item.comment_count : undefined,
+    );
     const current = states.find((s) => item.state && s.id === refId(item.state));
     const labelIds = new Set(item.labels?.map(refId));
     return {
@@ -88,8 +94,8 @@ async function metadata({ client, workspace, site }: Connection, project: string
         .filter((label) => labelIds.has(label.id))
         .map((label) => ({ name: label.name, color: label.color ?? null })),
       assignees: (item.assignees ?? []).map(actor),
-      commentCount:
-        "comment_count" in item && typeof item.comment_count === "number" ? item.comment_count : 0,
+      commentCount: count ?? 0,
+      commentCountKnown: count !== undefined,
     };
   }
   return {
@@ -112,6 +118,7 @@ async function comments(
   const { client, workspace } = connection;
   const params = { limit: 50, per_page: 50, order_by: "-created_at", cursor };
   const page = await client.workItems.comments.list(workspace, project, key, params);
+  recordCommentTotal(client, key, page.total_count);
   return {
     comments: (
       await Promise.all(
@@ -229,6 +236,7 @@ export function make(request: Request): StandaloneIssueTrackerApi {
           comments: page?.comments ?? [],
           commentsCursor: page?.nextCursor ?? null,
           commentCount: page?.total ?? summary.commentCount,
+          commentCountKnown: page?.total != null || summary.commentCountKnown === true,
           commentsUnavailable: page === null,
           events: [],
           linkedPullRequests: [],
