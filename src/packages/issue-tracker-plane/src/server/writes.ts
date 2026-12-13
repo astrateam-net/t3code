@@ -70,6 +70,17 @@ function uniqueId(
   return id;
 }
 
+// Project membership includes integrations. Plane returns these flags even
+// though the SDK's ProjectMember interface does not declare them yet.
+async function assignableMembers({ client, workspace }: Connection, project: string) {
+  const members = await client.projects.getMembers(workspace, project);
+  return members.filter(
+    (member) =>
+      !("is_bot" in member && member.is_bot === true) &&
+      !("is_active" in member && member.is_active === false),
+  );
+}
+
 // An omitted field preserves the current selection. An empty array explicitly clears it.
 async function selections(
   connection: Connection,
@@ -79,9 +90,7 @@ async function selections(
 ) {
   const [labels, members] = await Promise.all([
     input.labels?.length ? projectLabels(connection, project) : [],
-    input.assignees?.length
-      ? connection.client.projects.getMembers(connection.workspace, project)
-      : [],
+    input.assignees?.length ? assignableMembers(connection, project) : [],
   ]);
   const labelChoices = labels.map(({ id, name }) => ({ id, names: [name] }));
   const people = members.map((member) => ({
@@ -178,7 +187,8 @@ export function makeWrites(request: Request): Writes {
           item.id,
           {
             comment_html: toPlaneHtml(input.body),
-            access: input.audience === "public" ? "EXTERNAL" : "INTERNAL",
+            // T3 posts ordinary project comments. A stale audience choice must never publish one.
+            access: "INTERNAL",
           },
         );
       }),
@@ -210,11 +220,10 @@ export function makeWrites(request: Request): Writes {
 
     listCandidates: (input) =>
       request("listCandidates", async (connection) => {
-        const { client, workspace } = connection;
         const { projectId } = parseScope(input.scope);
         const [labels, members] = await Promise.all([
           projectLabels(connection, projectId),
-          client.projects.getMembers(workspace, projectId),
+          assignableMembers(connection, projectId),
         ]);
         const query = input.query?.trim().toLowerCase();
         return {
@@ -225,7 +234,7 @@ export function makeWrites(request: Request): Writes {
           ),
           assignees: members.flatMap((member) => {
             if (!member.id || !uuid.test(member.id)) return [];
-            const actor = toActor(member);
+            const actor = toActor(member, connection.site);
             if (
               query &&
               ![actor.login, actor.name, member.email].some((value) =>

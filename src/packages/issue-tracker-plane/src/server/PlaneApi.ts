@@ -139,13 +139,15 @@ export function account(user: User) {
 }
 
 // Like Linear and Jira, give shared issue widgets a human-readable login.
-export function toActor(user?: User): IssueActor {
+export function toActor(user?: User, site?: string): IssueActor {
+  const avatar = user?.avatar_url ? URL.parse(user.avatar_url, site) : null;
   const fullName = [user?.first_name, user?.last_name].filter(Boolean).join(" ").trim();
   const login = [user?.display_name?.trim(), fullName].find((value) => value && !uuid.test(value));
   return {
     login: login || "Unknown user",
     name: fullName && !uuid.test(fullName) ? fullName : null,
-    avatarUrl: user?.avatar_url ?? null,
+    avatarUrl:
+      avatar?.protocol === "https:" && !avatar.username && !avatar.password ? avatar.href : null,
   };
 }
 
