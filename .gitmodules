@@ -1,0 +1,3 @@
+[submodule "lib/t3code"]
+	path = lib/t3code
+	url = https://github.com/pingdotgg/t3code.git
