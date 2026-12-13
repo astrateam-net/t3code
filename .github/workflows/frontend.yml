@@ -19,14 +19,10 @@ jobs:
         with:
           submodules: true
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26.14.0
-          package-manager-cache: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: 12.26.0
       - run: sudo apt-get update && sudo apt-get install -y quilt patchelf
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - name: Check owned source and repository tooling
+        run: mise run check
       - name: Check patch coverage and clean removal
         run: |
           diff -u <(LC_ALL=C sort patches/series) <(git ls-files 'patches/*.diff' | sed 's|^patches/||' | LC_ALL=C sort)

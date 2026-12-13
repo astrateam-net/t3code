@@ -21,4 +21,6 @@ For a problem reproduced in the unmodified client, follow the
 
 - Enter a Plane API key only in the trusted server's tracker settings. Treat
   access to the T3 environment as access to data available to that key. The
-  tracker makes GET requests only. Use least privilege for the account itself.
+  tracker can now make changes using existing project credentials. Review
+  existing keys before upgrading. Use a least-privilege account and restrict
+  agent write access. Select Plane before entering private PQL expressions.

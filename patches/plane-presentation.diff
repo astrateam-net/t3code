@@ -16,214 +16,6 @@ Index: b/lib/t3code/apps/web/src/components/Icons.tsx
  export const JiraIcon: Icon = (props) => (
    <svg {...props} viewBox="0 0 24 24" fill="none">
      <path
-Index: b/lib/t3code/apps/web/src/components/issue/issuePresentation.tsx
-===================================================================
---- a/lib/t3code/apps/web/src/components/issue/issuePresentation.tsx
-+++ b/lib/t3code/apps/web/src/components/issue/issuePresentation.tsx
-@@ -4,12 +4,11 @@
-   CircleCheckIcon,
-   CircleDotIcon,
-   CircleSlashIcon,
--  LayersIcon,
-   TicketIcon,
- } from "lucide-react";
- 
- import { cn } from "~/lib/utils";
--import { JiraIcon, LinearIcon, type Icon } from "~/components/Icons";
-+import { JiraIcon, LinearIcon, PlaneIcon, type Icon } from "~/components/Icons";
- import { getSourceControlPresentationForKind } from "~/sourceControlPresentation";
- 
- import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-@@ -20,7 +19,7 @@
- /** Name and mark per standalone tracker kind; one missing here falls back to its kind and a ticket. */
- const STANDALONE_TRACKERS: Partial<Record<string, { providerName: string; Icon: Icon }>> = {
-   linear: { providerName: "Linear", Icon: LinearIcon },
--  plane: { providerName: "Plane", Icon: LayersIcon },
-+  plane: { providerName: "Plane", Icon: PlaneIcon },
-   jira: { providerName: "Jira", Icon: JiraIcon },
- };
- 
-Index: b/lib/t3code/apps/web/src/components/settings/IssueTrackerSettings.tsx
-===================================================================
---- a/lib/t3code/apps/web/src/components/settings/IssueTrackerSettings.tsx
-+++ b/lib/t3code/apps/web/src/components/settings/IssueTrackerSettings.tsx
-@@ -11,7 +11,7 @@
- } from "@t3tools/client-runtime/state/issue-trackers";
- import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
- import { T, useGT, useMessages } from "gt-react";
--import { ChevronDownIcon, ExternalLinkIcon, LayersIcon, PlusIcon, XIcon } from "lucide-react";
-+import { ChevronDownIcon, ExternalLinkIcon, PlusIcon, XIcon } from "lucide-react";
- import { useState, type ElementType } from "react";
- import type {
-   EnvironmentId,
-@@ -24,7 +24,7 @@
- import { issueTrackerEnvironment } from "../../state/issueTrackers";
- import { useProjects, useServerConfigs } from "../../state/entities";
- import { useAtomCommand } from "../../state/use-atom-command";
--import { JiraIcon, LinearIcon } from "../Icons";
-+import { JiraIcon, LinearIcon, PlaneIcon } from "../Icons";
- import { cn } from "~/lib/utils";
- 
- import { Badge } from "../ui/badge";
-@@ -43,7 +43,7 @@
- /** Web art per tracker kind; the server supplies everything else about a tracker. */
- const TRACKER_ICONS: Partial<Record<string, TrackerIcon>> = {
-   jira: JiraIcon,
--  plane: LayersIcon,
-+  plane: PlaneIcon,
-   linear: LinearIcon,
- };
- 
-Index: b/lib/t3code/apps/server/src/issue/plane/driver.test.ts
-===================================================================
---- a/lib/t3code/apps/server/src/issue/plane/driver.test.ts
-+++ b/lib/t3code/apps/server/src/issue/plane/driver.test.ts
-@@ -62,7 +62,10 @@
-           if (path.endsWith("/labels/"))
-             return Response.json(page([{ id: "label", name: "Budget" }]));
-           if (path.endsWith("/project-members/"))
--            return Response.json([{ id: "buyer", display_name: "Ari" }]);
-+            return Response.json([
-+              { id: "buyer", display_name: "Ari" },
-+              { id: "other", display_name: "Ari" },
-+            ]);
-           if (path.endsWith("/comments/"))
-             return Response.json(
-               page([{ id: "reply", actor: "buyer", created_at: date, comment_stripped: "Ready" }]),
-@@ -97,7 +100,8 @@
-           key,
-           displayKey: "OPS-42",
-           state: { name: "In review" },
--          assignees: [{ name: "Ari" }],
-+          author: { login: "Ari" },
-+          assignees: [{ login: "Ari" }],
-         });
-         expect(
-           paths.some(
-@@ -106,11 +110,18 @@
-               path.includes("cursor=cursor1"),
-           ),
-         ).toBe(true);
-+        for (const involvement of ["assigned", "authored"] as const) {
-+          const other = yield* api.listIssues({ ...input, involvement, viewer: "other" });
-+          expect(other.items).toEqual([]);
-+          const mine = yield* api.listIssues({ ...input, involvement, assignee: "Ari" });
-+          expect(mine.items).toHaveLength(1);
-+        }
-         expect(byModule.nextCursor).toBe("cursor2");
-         const detail = yield* api.getIssue(target);
-         expect(detail).toMatchObject({
-           body: "Check both quotes.",
--          comments: [{ body: "Ready" }],
-+          viewer: "Ari",
-+          comments: [{ body: "Ready", author: { login: "Ari" } }],
-           viewerPermissions: { edit: false, comment: false },
-         });
-         expect(api.parseIssueUrl(new URL(detail.url))).toEqual({
-Index: b/lib/t3code/apps/server/src/issue/plane/driver.ts
-===================================================================
---- a/lib/t3code/apps/server/src/issue/plane/driver.ts
-+++ b/lib/t3code/apps/server/src/issue/plane/driver.ts
-@@ -140,10 +140,15 @@
-   return user.id;
- }
- 
--function name(user: User) {
--  return (
--    user.display_name?.trim() || [user.first_name, user.last_name].filter(Boolean).join(" ") || null
--  );
-+// Like Linear and Jira, give shared issue widgets a human-readable login.
-+function toActor(user?: User): IssueActor {
-+  const fullName = [user?.first_name, user?.last_name].filter(Boolean).join(" ").trim();
-+  const login = [user?.display_name?.trim(), fullName].find((value) => value && !uuid.test(value));
-+  return {
-+    login: login || "Unknown user",
-+    name: fullName && !uuid.test(fullName) ? fullName : null,
-+    avatarUrl: user?.avatar_url ?? null,
-+  };
- }
- 
- function next<T>(page: PaginatedResponse<T>, previous?: string) {
-@@ -182,10 +187,8 @@
-     collect((params) => client.states.list(workspace, project, params)),
-     collect((params) => client.labels.list(workspace, project, params)),
-   ]);
--  const actor = (id: string): IssueActor => {
--    const user = members.find((member) => member.id === id);
--    return { login: id, name: user ? name(user) : null, avatarUrl: user?.avatar_url ?? null };
--  };
-+  const byId = new Map(members.map((member) => [member.id, member]));
-+  const actor = (id: string) => toActor(byId.get(id));
-   function summary(item: WorkItemBase): TrackerIssueSummary {
-     if (!uuid.test(item.id) || item.project !== project) throw new Error("Invalid Plane item");
-     const current = states.find((s) => s.id === item.state);
-@@ -304,7 +307,7 @@
-         async ({ client, workspace, site }) => {
-           const user = await client.users.me();
-           return {
--            account: name(user) || account(user),
-+            account: toActor(user).login,
-             workspace: `${new URL(site).host}/${workspace}`,
-             scopes: await discoverScopes(client, workspace),
-           };
-@@ -325,25 +328,30 @@
-             ...(input.cursor ? { cursor: input.cursor } : {}),
-           }),
-         ]);
--        const items = page.results.map(meta.summary).filter((issue) => {
--          if (input.state !== "all" && issue.state.category !== input.state) return false;
--          if (query && !`${issue.displayKey} ${issue.title}`.toLowerCase().includes(query))
--            return false;
--          if (input.labels?.some((name) => !issue.labels.some((label) => label.name === name)))
--            return false;
--          if (input.assignee && !issue.assignees.some((a) => a.login === input.assignee))
--            return false;
--          switch (input.involvement) {
--            case "assigned":
--              return issue.assignees.some((a) => a.login === input.viewer);
--            case "authored":
--              return issue.author?.login === input.viewer;
--            case "mentioned":
-+        // Match involvement against Plane IDs before converting to display names.
-+        // Two project members may have the same display name.
-+        const items = page.results
-+          .filter((item) => {
-+            switch (input.involvement) {
-+              case "assigned":
-+                return item.assignees?.includes(input.viewer);
-+              case "authored":
-+                return item.created_by === input.viewer;
-+              case "mentioned":
-+                return false;
-+              case "all":
-+                return true;
-+            }
-+          })
-+          .map(meta.summary)
-+          .filter((issue) => {
-+            if (input.state !== "all" && issue.state.category !== input.state) return false;
-+            if (query && !`${issue.displayKey} ${issue.title}`.toLowerCase().includes(query))
-+              return false;
-+            if (input.labels?.some((name) => !issue.labels.some((label) => label.name === name)))
-               return false;
--            case "all":
--              return true;
--          }
--        });
-+            return !input.assignee || issue.assignees.some((a) => a.login === input.assignee);
-+          });
-         return { items, nextCursor: next(page, input.cursor) };
-       }),
-     getIssue: (input) =>
-@@ -364,7 +372,7 @@
-         return {
-           ...summary,
-           body: item.description_stripped ?? "",
--          viewer: account(viewer),
-+          viewer: toActor(viewer).login,
-           viewerPermissions: {
-             edit: false,
-             setState: false,
 Index: b/lib/t3code/apps/web/src/components/chat/ThreadDetailsIssueRows.tsx
 ===================================================================
 --- a/lib/t3code/apps/web/src/components/chat/ThreadDetailsIssueRows.tsx
@@ -250,6 +42,28 @@ Index: b/lib/t3code/apps/web/src/components/issue/IssueDetailGhost.tsx
              </span>
              <Button
                size="icon-xs"
+Index: b/lib/t3code/apps/web/src/components/issue/IssueDetailPanel.tsx
+===================================================================
+--- a/lib/t3code/apps/web/src/components/issue/IssueDetailPanel.tsx
++++ b/lib/t3code/apps/web/src/components/issue/IssueDetailPanel.tsx
+@@ -690,7 +690,7 @@
+         <div className="px-4 pb-1">
+           <PullRequestDetailTitleRow className="h-7 gap-1 text-sm sm:text-xs">
+             <span className="min-w-0 truncate font-medium text-muted-foreground">
+-              {detail.scope}
++              {detail.tracker === "plane" ? tracker.providerName : detail.scope}
+             </span>
+             <InlineButton
+               className={cn("shrink-0 font-medium", currentState.toneClassName)}
+@@ -944,7 +944,7 @@
+                 <LinkedPullRequestRow
+                   key={`${link.repository}#${link.number}`}
+                   link={link}
+-                  scope={detail.scope}
++                  scope={detail.tracker === "plane" ? tracker.providerName : detail.scope}
+                   onSelect={
+                     onSelectPullRequest
+                       ? () =>
 Index: b/lib/t3code/apps/web/src/components/issue/IssueLinkPreview.tsx
 ===================================================================
 --- a/lib/t3code/apps/web/src/components/issue/IssueLinkPreview.tsx
@@ -263,3 +77,127 @@ Index: b/lib/t3code/apps/web/src/components/issue/IssueLinkPreview.tsx
          <span className="shrink-0">{detail.displayKey}</span>
          <span aria-hidden>·</span>
          <span className="inline-flex shrink-0 items-center gap-1">
+Index: b/lib/t3code/apps/web/src/components/issue/IssueRow.tsx
+===================================================================
+--- a/lib/t3code/apps/web/src/components/issue/IssueRow.tsx
++++ b/lib/t3code/apps/web/src/components/issue/IssueRow.tsx
+@@ -107,7 +107,9 @@
+                   <span className="sr-only">{tracker.providerName}</span>
+                 </span>
+               ) : null}
+-              {showScope ? <span className="truncate">{entry.scope}</span> : null}
++              {showScope && entry.tracker !== "plane" ? (
++                <span className="truncate">{entry.scope}</span>
++              ) : null}
+               {environmentLabel ? <span className="truncate">{environmentLabel}</span> : null}
+               {entry.labels.length > 0 ? (
+                 <span className="hidden min-w-0 items-center gap-1 @xl/issue-row-meta:flex">
+Index: b/lib/t3code/apps/web/src/components/issue/issuePresentation.tsx
+===================================================================
+--- a/lib/t3code/apps/web/src/components/issue/issuePresentation.tsx
++++ b/lib/t3code/apps/web/src/components/issue/issuePresentation.tsx
+@@ -1,9 +1,14 @@
+ import type { IssueState, IssueTrackerKind } from "@t3tools/contracts";
+ import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+-import { CircleCheckIcon, CircleDotIcon, CircleSlashIcon, TicketIcon } from "lucide-react";
++import {
++  CircleCheckIcon,
++  CircleDotIcon,
++  CircleSlashIcon,
++  TicketIcon,
++} from "lucide-react";
+ 
+ import { cn } from "~/lib/utils";
+-import { JiraIcon, LinearIcon, type Icon } from "~/components/Icons";
++import { JiraIcon, LinearIcon, PlaneIcon, type Icon } from "~/components/Icons";
+ import { getSourceControlPresentationForKind } from "~/sourceControlPresentation";
+ 
+ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+@@ -14,6 +19,7 @@
+ /** Name and mark per standalone tracker kind; one missing here falls back to its kind and a ticket. */
+ const STANDALONE_TRACKERS: Partial<Record<string, { providerName: string; Icon: Icon }>> = {
+   linear: { providerName: "Linear", Icon: LinearIcon },
++  plane: { providerName: "Plane", Icon: PlaneIcon },
+   jira: { providerName: "Jira", Icon: JiraIcon },
+ };
+ 
+Index: b/lib/t3code/apps/web/src/components/settings/IssueTrackerSettings.tsx
+===================================================================
+--- a/lib/t3code/apps/web/src/components/settings/IssueTrackerSettings.tsx
++++ b/lib/t3code/apps/web/src/components/settings/IssueTrackerSettings.tsx
+@@ -24,7 +24,7 @@
+ import { issueTrackerEnvironment } from "../../state/issueTrackers";
+ import { useProjects, useServerConfigs } from "../../state/entities";
+ import { useAtomCommand } from "../../state/use-atom-command";
+-import { JiraIcon, LinearIcon } from "../Icons";
++import { JiraIcon, LinearIcon, PlaneIcon } from "../Icons";
+ import { cn } from "~/lib/utils";
+ 
+ import { Badge } from "../ui/badge";
+@@ -43,6 +43,7 @@
+ /** Web art per tracker kind; the server supplies everything else about a tracker. */
+ const TRACKER_ICONS: Partial<Record<string, TrackerIcon>> = {
+   jira: JiraIcon,
++  plane: PlaneIcon,
+   linear: LinearIcon,
+ };
+ 
+@@ -362,12 +363,19 @@
+     <>
+       <SettingsRow
+         title={gt`Projects`}
+-        description={gt`Pick one or more ${{ tracker: tracker.displayName }} ${{ scope: tracker.scopeNoun }}s for each project. Their issues list beside the repository's own, and agents file new issues in the first one unless asked for another.`}
++        description={
++          tracker.tracker === "plane"
++            ? gt`Choose one or more Plane projects. Agents file new issues in the first project unless you specify another. In Issues, use pql: for advanced searches.`
++            : gt`Pick one or more ${{ tracker: tracker.displayName }} ${{ scope: tracker.scopeNoun }}s for each project. Their issues list beside the repository's own, and agents file new issues in the first one unless asked for another.`
++        }
+       />
+       {projects.map((project) => {
+         // A project bound to another tracker or account keeps that binding; this picker shows it unbound.
+         const value = bound(project.id);
+         const options = issueTrackerScopeOptions(tracker, value);
++        const selected = value.map(
++          (key) => tracker.scopes.find((scope) => scope.key === key)?.name ?? key,
++        );
+         return (
+           <SettingsRow
+             key={project.id}
+@@ -387,11 +395,9 @@
+                   <SelectValue>
+                     {value.length === 0
+                       ? gt`Not bound`
+-                      : value
+-                          .map(
+-                            (key) => tracker.scopes.find((scope) => scope.key === key)?.name ?? key,
+-                          )
+-                          .join(", ")}
++                      : tracker.tracker === "plane" && selected.length > 1
++                        ? gt`${{ count: selected.length }} selected`
++                        : selected.join(", ")}
+                   </SelectValue>
+                 </SelectTrigger>
+                 <SelectPopup>
+@@ -405,7 +411,8 @@
+                     >
+                       <span className="flex items-center gap-2">
+                         <CheckboxMark checked={value.includes(scope.key)} />
+-                        {scope.name} ({scope.key})
++                        {scope.name}
++                        {tracker.tracker !== "plane" && ` (${scope.key})`}
+                       </span>
+                     </SelectItem>
+                   ))}
+Index: b/lib/t3code/apps/web/src/components/settings/settingsSearch.ts
+===================================================================
+--- a/lib/t3code/apps/web/src/components/settings/settingsSearch.ts
++++ b/lib/t3code/apps/web/src/components/settings/settingsSearch.ts
+@@ -1408,7 +1408,7 @@
+     title: msg("Issue trackers"),
+     to: "/settings/source-control",
+     scope: "environment-defaults",
+-    searchTerms: [msg("linear jira issues tracker team api key connect bind project")],
++    searchTerms: [msg("linear jira plane issues tracker team api key connect bind project")],
+   },
+   {
+     id: "source-control",
