@@ -10,6 +10,7 @@ const site = "https://plane.example.org";
 const scope = "2e480235-0407-4e16-97b8-498e3b4c4184";
 const key = "41b29dbb-05bd-4eb6-84d8-c6895a2a3023";
 const member = "528d1c5d-6348-4e6d-b912-1b3341dd630f";
+const bot = "528d1c5d-6348-4e6d-b912-1b3341dd630b";
 const label = "528d1c5d-6348-4e6d-b912-1b3341dd630e";
 const state = "528d1c5d-6348-4e6d-b912-1b3341dd630d";
 const target = { scope, host: "plane", cwd: "/notes", key };
@@ -52,7 +53,16 @@ function stubPlane(current: object = item) {
         return Response.json({ results: [{ name: "Budget", id: label }] });
       case `${projectPath}project-members/`:
         return Response.json([
-          { id: member, display_name: "Ari", first_name: "Ari", last_name: "Lee" },
+          { id: bot, display_name: "Integration", is_bot: true, is_active: true },
+          { id: "528d1c5d-6348-4e6d-b912-1b3341dd630a", display_name: "Former", is_active: false },
+          {
+            id: member,
+            display_name: "Ari",
+            avatar_url: "/api/assets/avatar",
+            is_bot: false,
+            first_name: "Ari",
+            last_name: "Lee",
+          },
           { id: "528d1c5d-6348-4e6d-b912-1b3341dd630c", display_name: "Ari" },
         ]);
       default:
@@ -63,6 +73,21 @@ function stubPlane(current: object = item) {
 }
 
 describe("Plane writes", () => {
+  it.effect("excludes bots and inactive users from the picker and assignment writes", () =>
+    Effect.gen(function* () {
+      using server = stubPlane();
+      const api = yield* writes;
+      const candidates = yield* api.listCandidates({ ...target, query: "" });
+      expect(candidates.assignees.map((person) => person.login)).toEqual(["Ari", "Ari"]);
+      expect(candidates.assignees[0]?.avatarUrl).toBe(`${site}/api/assets/avatar`);
+      yield* Effect.flip(api.update({ ...target, assignees: [bot] }));
+      yield* Effect.flip(
+        api.create({ ...target, title: "Test", labels: [], body: "", assignees: ["Integration"] }),
+      );
+      expect(server.calls).toEqual([]);
+    }),
+  );
+
   it.effect("creates with project candidates and returns a stable link", () =>
     Effect.gen(function* () {
       using server = stubPlane();
