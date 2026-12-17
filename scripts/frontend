@@ -38,7 +38,7 @@ case ${1:-} in
     (cd "$src" && pnpm exec effect-tsgo tsc --noEmit -p packages/provider-acp-registry)
     (cd "$src/packages/issue-tracker-plane" && pnpm test)
     (cd "$src/packages/provider-acp-registry" && pnpm exec vp test run src/server/kimiUsageLimits.test.ts src/server/kimiUsage.test.ts src/server/driver.test.ts)
-    (cd "$src/apps/server" && pnpm exec vp test run src/issue/IssueService.test.ts src/mcp/toolkits/issues/handlers.test.ts)
+    (cd "$src/apps/server" && pnpm exec vp test run src/issue/IssueService.test.ts src/mcp/toolkits/issues/handlers.test.ts src/policy/ManagedPolicy.test.ts src/mcp/McpHttpServer.test.ts)
     (cd "$src/packages/client-runtime" && pnpm exec vp test run src/workflows.test.ts)
     (cd "$web" && pnpm exec vp test run coderEditors.test.ts OpenInPicker.browser.test.tsx RightPanelTabs.browser.test.tsx)
     ;;
