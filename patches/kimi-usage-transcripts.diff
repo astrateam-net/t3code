@@ -1,0 +1,216 @@
+Index: b/lib/t3code/apps/mobile-nitro/src/features/usage/usageColors.ts
+===================================================================
+--- a/lib/t3code/apps/mobile-nitro/src/features/usage/usageColors.ts
++++ b/lib/t3code/apps/mobile-nitro/src/features/usage/usageColors.ts
+@@ -14,6 +14,7 @@
+     antigravity: "#8c7bd1",
+     pi: "#4d9f8a",
+     muse: "#0866ff",
++    kimi: "#00b4d8",
+   };
+ }
+ 
+Index: b/lib/t3code/apps/mobile-nitro/src/features/usage/usageProviders.ts
+===================================================================
+--- a/lib/t3code/apps/mobile-nitro/src/features/usage/usageProviders.ts
++++ b/lib/t3code/apps/mobile-nitro/src/features/usage/usageProviders.ts
+@@ -13,6 +13,7 @@
+   "antigravity",
+   "pi",
+   "muse",
++  "kimi",
+ ];
+ 
+ export function usageProviderKind(driver: string): UsageProviderKind | null {
+@@ -29,4 +30,5 @@
+   antigravity: "Antigravity",
+   pi: "Pi",
+   muse: "Muse Code",
++  kimi: "Kimi Code",
+ };
+Index: b/lib/t3code/apps/mobile/src/features/usage/providerColors.ts
+===================================================================
+--- a/lib/t3code/apps/mobile/src/features/usage/providerColors.ts
++++ b/lib/t3code/apps/mobile/src/features/usage/providerColors.ts
+@@ -10,5 +10,6 @@
+     antigravity: "#8c7bd1",
+     pi: "#4d9f8a",
+     muse: "#0866ff",
++    kimi: "#00b4d8",
+   };
+ }
+Index: b/lib/t3code/apps/mobile/src/features/usage/usageProviders.ts
+===================================================================
+--- a/lib/t3code/apps/mobile/src/features/usage/usageProviders.ts
++++ b/lib/t3code/apps/mobile/src/features/usage/usageProviders.ts
+@@ -15,6 +15,7 @@
+   "antigravity",
+   "pi",
+   "muse",
++  "kimi",
+ ];
+ 
+ export function usageProviderKind(driver: string): UsageProviderKind | null {
+@@ -31,6 +32,7 @@
+   antigravity: "Antigravity",
+   pi: "Pi",
+   muse: "Muse Code",
++  kimi: "Kimi Code",
+ };
+ 
+ export function useProviderColors(): Record<UsageProviderKind, string> {
+Index: b/lib/t3code/apps/server/src/provider/builtInDrivers.ts
+===================================================================
+--- a/lib/t3code/apps/server/src/provider/builtInDrivers.ts
++++ b/lib/t3code/apps/server/src/provider/builtInDrivers.ts
+@@ -48,7 +48,8 @@
+   | ProviderUsageReaderEnv<typeof AntigravityDriver>
+   | ProviderUsageReaderEnv<typeof CursorDriver>
+   | ProviderUsageReaderEnv<typeof PiDriver>
+-  | ProviderUsageReaderEnv<typeof MuseDriver>;
++  | ProviderUsageReaderEnv<typeof MuseDriver>
++  | ProviderUsageReaderEnv<typeof AcpRegistryDriver>;
+ 
+ /** Order matters: aggregation keeps the first duplicate record. */
+ export const BUILT_IN_USAGE_DRIVERS: ReadonlyArray<
+@@ -61,4 +62,5 @@
+   MuseDriver,
+   AntigravityDriver,
+   CursorDriver,
++  AcpRegistryDriver,
+ ];
+Index: b/lib/t3code/apps/server/src/usage/UsageService.ts
+===================================================================
+--- a/lib/t3code/apps/server/src/usage/UsageService.ts
++++ b/lib/t3code/apps/server/src/usage/UsageService.ts
+@@ -727,12 +727,12 @@
+       const reader = driver.usage;
+       if (reader === undefined) continue;
+       for (const instance of yield* usageInstances(driver, settings, "unasked")) {
+-        const paths =
+-          reader.kind === "transcripts"
+-            ? (yield* reader.directories(instance, { awaitRefresh: false })).flatMap((entry) =>
+-                entry.refreshing ? [] : [entry.dir],
+-              )
+-            : [];
++        let paths: Array<string> = [];
++        if (reader.kind === "transcripts") {
++          const entries = yield* reader.directories(instance, { awaitRefresh: false });
++          if (entries.length === 0) continue;
++          paths = entries.flatMap((entry) => (entry.refreshing ? [] : [entry.dir]));
++        }
+         requests.push({
+           instanceId: instance.instanceId,
+           driver: driver.driverKind,
+Index: b/lib/t3code/apps/web/src/components/usage/UsagePage.tsx
+===================================================================
+--- a/lib/t3code/apps/web/src/components/usage/UsagePage.tsx
++++ b/lib/t3code/apps/web/src/components/usage/UsagePage.tsx
+@@ -1129,6 +1129,7 @@
+     <ProviderInstanceIcon
+       driverKind={presentation.driverKind}
+       displayName={presentation.label}
++      acpRegistryAgentId={presentation.acpRegistryAgentId}
+       iconClassName={className}
+     />
+   );
+Index: b/lib/t3code/apps/web/src/components/usage/UsageProviderChart.tsx
+===================================================================
+--- a/lib/t3code/apps/web/src/components/usage/UsageProviderChart.tsx
++++ b/lib/t3code/apps/web/src/components/usage/UsageProviderChart.tsx
+@@ -258,13 +258,18 @@
+     >
+       <div className="mb-1 text-muted-foreground">{label}</div>
+       {providers.map((provider) => {
+-        const { label: providerLabel, driverKind } = PROVIDER_PRESENTATION[provider];
++        const {
++          label: providerLabel,
++          driverKind,
++          acpRegistryAgentId,
++        } = PROVIDER_PRESENTATION[provider];
+         return (
+           <div key={provider} className="flex items-center justify-between gap-3">
+             <span className="flex items-center gap-1.5 text-muted-foreground">
+               <ProviderInstanceIcon
+                 driverKind={driverKind}
+                 displayName={providerLabel}
++                acpRegistryAgentId={acpRegistryAgentId}
+                 iconClassName="size-3"
+               />
+               {providerLabel}
+Index: b/lib/t3code/apps/web/src/components/usage/usageProviders.ts
+===================================================================
+--- a/lib/t3code/apps/web/src/components/usage/usageProviders.ts
++++ b/lib/t3code/apps/web/src/components/usage/usageProviders.ts
+@@ -8,9 +8,10 @@
+   readonly label: string;
+   readonly color: string;
+   readonly driverKind: ProviderDriverKind;
++  readonly acpRegistryAgentId?: string;
+ };
+ 
+-export const PROVIDER_PRESENTATION = {
++export const PROVIDER_PRESENTATION: Record<UsageProviderKind, UsageProviderPresentation> = {
+   codex: {
+     label: "Codex",
+     color: "var(--contrast-foreground)",
+@@ -51,7 +52,13 @@
+     color: "#0866ff",
+     driverKind: ProviderDriverKind.make("muse"),
+   },
+-} satisfies Record<UsageProviderKind, UsageProviderPresentation>;
++  kimi: {
++    label: "Kimi Code",
++    color: "#00b4d8",
++    driverKind: ProviderDriverKind.make("acpRegistry"),
++    acpRegistryAgentId: "kimi-code",
++  },
++};
+ 
+ export const PROVIDER_ORDER = Object.keys(PROVIDER_PRESENTATION) as UsageProviderKind[];
+ 
+Index: b/lib/t3code/packages/contracts/src/usage.ts
+===================================================================
+--- a/lib/t3code/packages/contracts/src/usage.ts
++++ b/lib/t3code/packages/contracts/src/usage.ts
+@@ -22,6 +22,7 @@
+   "antigravity",
+   "pi",
+   "muse",
++  "kimi",
+ ]);
+ export type UsageProviderKind = typeof UsageProviderKind.Type;
+ 
+Index: b/lib/t3code/packages/provider-acp-registry/src/server/driver.ts
+===================================================================
+--- a/lib/t3code/packages/provider-acp-registry/src/server/driver.ts
++++ b/lib/t3code/packages/provider-acp-registry/src/server/driver.ts
+@@ -29,6 +29,7 @@
+ 
+ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+ import { AcpRegistryAdapterV2Driver, type AcpRegistryAdapterV2DriverEnv } from "./adapter.ts";
++import { kimiUsageReader } from "./kimiUsage.ts";
+ import { kimiCliCandidates, KimiUsageLimits } from "./kimiUsageLimits.ts";
+ import { makeAcpRegistryTextGeneration } from "./textGeneration.ts";
+ import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
+@@ -616,7 +617,11 @@
+   | ProviderHost.ProviderHost
+   | HttpClient.HttpClient;
+ 
+-export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryDriverEnv> = {
++export const AcpRegistryDriver: ProviderDriver<
++  AcpRegistrySettings,
++  AcpRegistryDriverEnv,
++  Path.Path
++> = {
+   driverKind: DRIVER_KIND,
+   metadata: {
+     displayName: "ACP Registry",
+@@ -626,6 +631,7 @@
+   },
+   configSchema: AcpRegistrySettings,
+   defaultConfig: () => decodeSettings({}),
++  usage: kimiUsageReader,
+   create: Effect.fn("AcpRegistryDriver.create")(function* ({
+     instanceId,
+     displayName,
