@@ -1,0 +1,505 @@
+Index: t3code/lib/t3code/apps/server/src/mcp/McpHttpServer.test.ts
+===================================================================
+--- t3code.orig/lib/t3code/apps/server/src/mcp/McpHttpServer.test.ts
++++ t3code/lib/t3code/apps/server/src/mcp/McpHttpServer.test.ts
+@@ -48,6 +48,8 @@ import * as PreviewManager from "../prev
+ 
+ import * as DeviceService from "../device/DeviceService.ts";
+ import * as GitManager from "../git/GitManager.ts";
++import * as IssueService from "../issue/IssueService.ts";
++import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
+ import * as PullRequestReviewGuideService from "../pullRequest/PullRequestReviewGuideService.ts";
+ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+ import * as ServerConfig from "../config.ts";
+@@ -1563,6 +1565,146 @@ it.effect(
+       }),
+     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+ );
++
++it.effect(
++  "hides and refuses external forge and issue-tracker MCP tools when managed policy disables mcpExternalTools",
++  () =>
++    Effect.scoped(
++      Effect.gen(function* () {
++        let forgeLookups = 0;
++        const scope: McpInvocationContext.McpThreadInvocationScope = {
++          environmentId,
++          requestNamespace: "policyToken",
++          thread: {
++            threadId: ThreadId.make("thread-policy"),
++            providerSessionId: "policyToken",
++            providerInstanceId: ProviderInstanceId.make("claudeAgent"),
++            subagent: false,
++          },
++          client: undefined,
++          capabilities: new Set(["pull-requests", "issues"]),
++          issuedAt: 1,
++        };
++        const serverLayer = McpHttpServer.layerMcpTransport(
++          Layer.mergeAll(
++            McpHttpServer.layerPullRequestsToolkit,
++            McpHttpServer.layerIssuesToolkit,
++          ),
++        ).pipe(
++          Layer.provide(
++            ServerSettings.layerTest(
++              {},
++              {
++                organization: "AstraTeam",
++                lockedSettings: [],
++                limits: { mcpExternalTools: false },
++              },
++            ),
++          ),
++          Layer.provide(
++            Layer.mock(McpSessionRegistry.McpSessionRegistry)({
++              resolve: (token) => Effect.succeed(token === "policyToken" ? scope : undefined),
++            }),
++          ),
++          Layer.provide(
++            Layer.mergeAll(
++              McpToolAccessTestkit.liveThreadsLayer,
++              Layer.mock(ProjectService.ProjectService)({}),
++              Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
++              Layer.mock(PullRequestService.PullRequestService)({
++                servesProject: () =>
++                  Effect.sync(() => {
++                    forgeLookups += 1;
++                    return true;
++                  }),
++              }),
++              Layer.mock(IssueService.IssueService)({}),
++              Layer.mock(ThreadIssueService.ThreadIssueService)({}),
++              Layer.mock(GitManager.GitManager)({}),
++              Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
++              Layer.mock(Orchestrator.OrchestratorV2)({}),
++              Layer.mock(ProjectionStore.ProjectionStoreV2)({
++                getThreadShell: () =>
++                  Effect.succeed({ projectId: ProjectId.make("project-policy") } as never),
++              }),
++              NodeServices.layer,
++              NodeCrypto.layer,
++            ),
++          ),
++        );
++        yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
++          Layer.build,
++        );
++        const httpClient = yield* HttpClient.HttpClient;
++        const headers = {
++          accept: "application/json, text/event-stream",
++          authorization: "Bearer policyToken",
++        };
++        const initialize = yield* httpClient.post("/mcp", {
++          headers,
++          body: HttpBody.text(
++            `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
++            "application/json",
++          ),
++        });
++        const sessionHeaders = {
++          ...headers,
++          "mcp-session-id": initialize.headers["mcp-session-id"]!,
++          "mcp-protocol-version": "2025-06-18",
++        };
++        const listed = yield* httpClient.post("/mcp", {
++          headers: sessionHeaders,
++          body: HttpBody.text(
++            `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`,
++            "application/json",
++          ),
++        });
++        const listedBody = (yield* listed.json) as {
++          readonly result: { readonly tools: ReadonlyArray<{ readonly name: string }> };
++        };
++        const toolNames = listedBody.result.tools.map((tool) => tool.name);
++        expect(toolNames.toSorted()).toEqual([
++          "link_issue",
++          "link_pull_request",
++          "link_pull_requests",
++          "list_thread_issues",
++          "list_thread_pull_requests",
++          "unlink_issue",
++          "unlink_pull_request",
++          "unlink_pull_requests",
++          "unwatch_pull_request",
++          "watch_pull_request",
++        ]);
++        expect(forgeLookups).toBe(0);
++
++        for (const [id, name, args] of [
++          [3, "pull_request_create", { title: "t", body: "b" }],
++          [4, "pull_request_merge", { expectedHeadSha: "abc123" }],
++          [5, "list_issues", {}],
++          [6, "create_issue", { title: "t" }],
++          [7, "read_pull_request_guide", { number: 1 }],
++        ] as const) {
++          const called = yield* httpClient.post("/mcp", {
++            headers: sessionHeaders,
++            body: HttpBody.text(
++              JSON.stringify({
++                jsonrpc: "2.0",
++                id,
++                method: "tools/call",
++                params: { name, arguments: args },
++              }),
++              "application/json",
++            ),
++          });
++          const callBody = (yield* called.json) as {
++            readonly error?: { readonly message: string };
++            readonly result?: { readonly isError?: boolean };
++          };
++          expect(callBody.error !== undefined || callBody.result?.isError === true).toBe(true);
++        }
++      }),
++    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
++);
+ 
+ // Claude retries an MCP request after 5 seconds and gives up on the server after 30.
+ it.effect("admits an MCP request while the thread's forge lookup has not answered", () =>
+Index: t3code/lib/t3code/apps/server/src/mcp/McpHttpServer.ts
+===================================================================
+--- t3code.orig/lib/t3code/apps/server/src/mcp/McpHttpServer.ts
++++ t3code/lib/t3code/apps/server/src/mcp/McpHttpServer.ts
+@@ -325,6 +325,10 @@ const makeMcpAuthMiddleware = Effect.gen
+   const serverSettings = yield* ServerSettings.ServerSettingsService;
+   const runtimeModeCeiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
+   const linksDisabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
++  const externalToolsDisabled = managedCapabilityDenial(
++    serverSettings.managedPolicy,
++    "mcpExternalTools",
++  );
+   // A managed policy turns links off here: they wait until it no longer does.
+   const linkedEnvironmentsOff = HttpServerResponse.jsonUnsafe(
+     { error: "linked_environments_off", message: linksDisabled },
+@@ -426,18 +430,21 @@ const makeMcpAuthMiddleware = Effect.gen
+     // A hung forge CLI must not hold the request past the client's connect timeout, and an
+     // abandoned wait must not interrupt the lookup, or every retry starts it over.
+     const forge =
+-      limited.thread === undefined
+-        ? undefined
+-        : yield* Cache.get(forgeOfThread, limited.thread.threadId).pipe(
+-            Effect.forkIn(lookupScope),
+-            Effect.flatMap(Fiber.join),
+-            Effect.timeoutOption(FORGE_LOOKUP_WAIT),
+-            Effect.map(Option.getOrUndefined),
+-          );
++      externalToolsDisabled !== undefined
++        ? false
++        : limited.thread === undefined
++          ? undefined
++          : yield* Cache.get(forgeOfThread, limited.thread.threadId).pipe(
++              Effect.forkIn(lookupScope),
++              Effect.flatMap(Fiber.join),
++              Effect.timeoutOption(FORGE_LOOKUP_WAIT),
++              Effect.map(Option.getOrUndefined),
++            );
+     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
+     return {
+       ...limited,
+       linkedEnvironments: linksDisabled === undefined,
++      mcpExternalTools: externalToolsDisabled === undefined,
+       agentFeedback,
+       workflows,
+       threadGroups,
+@@ -1619,7 +1626,7 @@ export const layerPullRequestsToolkit =
+   PullRequestsHandlers.layer,
+ ).pipe(Layer.provide(PullRequestWatchService.layer));
+ 
+-const layerIssuesToolkit = toolkitRegistration(IssuesToolkit, IssuesHandlers.layer);
++export const layerIssuesToolkit = toolkitRegistration(IssuesToolkit, IssuesHandlers.layer);
+ 
+ const layerDeviceStandardToolkitRegistration = toolkitRegistration(
+   DeviceStandardToolkit,
+Index: t3code/lib/t3code/apps/server/src/mcp/McpInvocationContext.ts
+===================================================================
+--- t3code.orig/lib/t3code/apps/server/src/mcp/McpInvocationContext.ts
++++ t3code/lib/t3code/apps/server/src/mcp/McpInvocationContext.ts
+@@ -163,6 +163,8 @@ export interface McpInvocationScope {
+   readonly client: McpClientCaller | undefined;
+   /** False while a managed policy turns links off here. */
+   readonly linkedEnvironments?: boolean;
++  /** False while a managed policy disables external forge/issue-tracker MCP tools. */
++  readonly mcpExternalTools?: boolean;
+   /** The Agent feedback mode here; `/mcp` reads it per request. Unset is off. */
+   readonly agentFeedback?: AgentFeedbackMode;
+   /** The broadest runtime mode an administrator lets a thread run in here. Unset is full access. */
+@@ -282,11 +284,18 @@ export const hiddenUnlessWorkflowEvents
+   return scope !== undefined && scope.thread === undefined && scope.workflows === true;
+ };
+ 
++/** `McpSchema.EnabledWhen` for external forge/tracker MCP tools, hidden while policy turns them off. */
++export const hiddenWithoutExternalTools = (): boolean => {
++  const fiber = Fiber.getCurrent();
++  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
++  return scope?.mcpExternalTools !== false;
++};
++
+ /** `McpSchema.EnabledWhen` for tools that act on the thread's forge, hidden where it has none. */
+ export const hiddenWithoutForge = (): boolean => {
+   const fiber = Fiber.getCurrent();
+   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+-  return scope?.forge !== false;
++  return scope?.mcpExternalTools !== false && scope?.forge !== false;
+ };
+ 
+ export type McpCapabilityError<C extends McpCapability> = C extends "preview"
+@@ -323,6 +332,16 @@ export const requireMcpCapability = <con
+     Effect.withSpan("mcp.requireCapability"),
+   );
+ 
++export const requireMcpExternalTools = <const C extends "pull-requests" | "issues">(
++  capability: C,
++): Effect.Effect<McpInvocationScope, McpCapabilityError<C>, McpInvocationContext> =>
++  requireMcpCapability(capability).pipe(
++    Effect.filterOrFail(
++      (invocation) => invocation.mcpExternalTools !== false,
++      (invocation) => missingCapability(invocation, capability) as McpCapabilityError<C>,
++    ),
++  );
++
+ export const requireThreadMcpCapability = <const C extends "preview" | "device">(
+   capability: C,
+ ): Effect.Effect<McpThreadInvocationScope, McpCapabilityError<C>, McpInvocationContext> =>
+Index: t3code/lib/t3code/apps/server/src/mcp/toolkits/issues/handlers.ts
+===================================================================
+--- t3code.orig/lib/t3code/apps/server/src/mcp/toolkits/issues/handlers.ts
++++ t3code/lib/t3code/apps/server/src/mcp/toolkits/issues/handlers.ts
+@@ -163,6 +163,7 @@ const make = Effect.gen(function* () {
+   return {
+     list_issues: McpToolAccess.reads((input) =>
+       Effect.gen(function* () {
++        yield* McpInvocationContext.requireMcpExternalTools("issues");
+         const { projectId } = yield* requireProjectScope(input.projectId);
+         const result = yield* issues.list({
+           projectId,
+@@ -198,6 +199,7 @@ const make = Effect.gen(function* () {
+     ),
+     read_issue: McpToolAccess.reads((input) =>
+       Effect.gen(function* () {
++        yield* McpInvocationContext.requireMcpExternalTools("issues");
+         const target = yield* resolveTarget(input);
+         const detail = yield* readIssue(target);
+         return {
+@@ -235,6 +237,7 @@ const make = Effect.gen(function* () {
+     ),
+     create_issue: McpToolAccess.writesWithCapability((input) =>
+       Effect.gen(function* () {
++        yield* McpInvocationContext.requireMcpExternalTools("issues");
+         const scope = yield* requireProjectScope(input.projectId, { scope: input.scope });
+         const created = yield* issues.create({
+           ...scope,
+@@ -253,6 +256,7 @@ const make = Effect.gen(function* () {
+     ),
+     comment_on_issue: McpToolAccess.writesWithCapability((input) =>
+       Effect.gen(function* () {
++        yield* McpInvocationContext.requireMcpExternalTools("issues");
+         const target = yield* resolveTarget(input);
+         yield* issues.comment({ ...refOf(target), body: input.body, audience: input.audience });
+         return identityOf(target);
+@@ -260,6 +264,7 @@ const make = Effect.gen(function* () {
+     ),
+     set_issue_state: McpToolAccess.writesWithCapability((input) =>
+       Effect.gen(function* () {
++        yield* McpInvocationContext.requireMcpExternalTools("issues");
+         const target = yield* resolveTarget(input);
+         yield* issues.setState({
+           ...refOf(target),
+Index: t3code/lib/t3code/apps/server/src/mcp/toolkits/issues/tools.ts
+===================================================================
+--- t3code.orig/lib/t3code/apps/server/src/mcp/toolkits/issues/tools.ts
++++ t3code/lib/t3code/apps/server/src/mcp/toolkits/issues/tools.ts
+@@ -14,6 +14,7 @@ import {
+   TrimmedNonEmptyString,
+ } from "@t3tools/contracts";
+ import * as Schema from "effect/Schema";
++import * as McpSchema from "effect/ai/McpSchema";
+ import * as Tool from "effect/ai/Tool";
+ import * as Toolkit from "effect/ai/Toolkit";
+ 
+@@ -266,7 +267,8 @@ const ListIssuesTool = Tool.make("list_i
+   .annotate(Tool.Readonly, true)
+   .annotate(Tool.Destructive, false)
+   .annotate(Tool.Idempotent, true)
+-  .annotate(Tool.OpenWorld, true);
++  .annotate(Tool.OpenWorld, true)
++  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutExternalTools);
+ 
+ const ReadIssueTool = Tool.make("read_issue", {
+   description:
+@@ -280,7 +282,8 @@ const ReadIssueTool = Tool.make("read_is
+   .annotate(Tool.Readonly, true)
+   .annotate(Tool.Destructive, false)
+   .annotate(Tool.Idempotent, true)
+-  .annotate(Tool.OpenWorld, true);
++  .annotate(Tool.OpenWorld, true)
++  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutExternalTools);
+ 
+ const CreateIssueTool = Tool.make("create_issue", {
+   description: "File an issue in a project's tracker.",
+@@ -306,7 +309,8 @@ const CreateIssueTool = Tool.make("creat
+   .annotate(Tool.Readonly, false)
+   .annotate(Tool.Destructive, false)
+   .annotate(Tool.Idempotent, false)
+-  .annotate(Tool.OpenWorld, true);
++  .annotate(Tool.OpenWorld, true)
++  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutExternalTools);
+ 
+ const CommentOnIssueTool = Tool.make("comment_on_issue", {
+   description:
+@@ -329,7 +333,8 @@ const CommentOnIssueTool = Tool.make("co
+   .annotate(Tool.Readonly, false)
+   .annotate(Tool.Destructive, false)
+   .annotate(Tool.Idempotent, false)
+-  .annotate(Tool.OpenWorld, true);
++  .annotate(Tool.OpenWorld, true)
++  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutExternalTools);
+ 
+ const SetIssueStateTool = Tool.make("set_issue_state", {
+   description: "Move an issue to one of its states. read_issue lists them under states.",
+@@ -347,7 +352,8 @@ const SetIssueStateTool = Tool.make("set
+   .annotate(Tool.Readonly, false)
+   .annotate(Tool.Destructive, false)
+   .annotate(Tool.Idempotent, true)
+-  .annotate(Tool.OpenWorld, true);
++  .annotate(Tool.OpenWorld, true)
++  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutExternalTools);
+ 
+ const LinkIssueTool = Tool.make("link_issue", {
+   description:
+Index: t3code/lib/t3code/apps/server/src/mcp/toolkits/pullRequests/handlers.ts
+===================================================================
+--- t3code.orig/lib/t3code/apps/server/src/mcp/toolkits/pullRequests/handlers.ts
++++ t3code/lib/t3code/apps/server/src/mcp/toolkits/pullRequests/handlers.ts
+@@ -560,7 +560,7 @@ const make = Effect.gen(function* () {
+   const locateAll = Effect.fn("PullRequestsToolkit.locateAll")(function* (
+     targets: ReadonlyArray<Omit<PullRequestTargetInput, "threadId">>,
+   ) {
+-    const scope = yield* McpInvocationContext.requireMcpCapability("pull-requests");
++    const scope = yield* McpInvocationContext.requireMcpExternalTools("pull-requests");
+     const callerThread =
+       scope.thread === undefined
+         ? undefined
+@@ -734,6 +734,7 @@ const make = Effect.gen(function* () {
+ 
+   /** The thread's checkout, its project, and the PR the input names (default: the branch's). */
+   const locate = Effect.fn("PullRequestsToolkit.locate")(function* (input: ThreadPullRequestInput) {
++    yield* McpInvocationContext.requireMcpExternalTools("pull-requests");
+     const thread = yield* requireThread(PullRequestForgeError, undefined);
+     const project = yield* projectOf(thread, PullRequestForgeError);
+     if (project === undefined) {
+@@ -1237,6 +1238,7 @@ const make = Effect.gen(function* () {
+     ),
+     pull_request_list: McpToolAccess.reads((input) =>
+       Effect.gen(function* () {
++        yield* McpInvocationContext.requireMcpExternalTools("pull-requests");
+         const thread = yield* requireThread(PullRequestForgeError, undefined);
+         const listed = yield* pullRequests
+           .list({
+@@ -1281,6 +1283,7 @@ const make = Effect.gen(function* () {
+     ),
+     pull_request_create: McpToolAccess.writesWithCapability((input) =>
+       Effect.gen(function* () {
++        yield* McpInvocationContext.requireMcpExternalTools("pull-requests");
+         const thread = yield* requireThread(PullRequestForgeError, undefined).pipe(
+           Effect.mapError(projectUnreadable),
+         );
+Index: t3code/lib/t3code/apps/server/src/mcp/toolkits/pullRequests/tools.ts
+===================================================================
+--- t3code.orig/lib/t3code/apps/server/src/mcp/toolkits/pullRequests/tools.ts
++++ t3code/lib/t3code/apps/server/src/mcp/toolkits/pullRequests/tools.ts
+@@ -562,7 +562,8 @@ const WritePullRequestGuidesTool = Tool.
+   .annotate(Tool.Readonly, false)
+   .annotate(Tool.Destructive, false)
+   .annotate(Tool.Idempotent, false)
+-  .annotate(Tool.OpenWorld, true);
++  .annotate(Tool.OpenWorld, true)
++  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutExternalTools);
+ 
+ const ReadPullRequestGuideTool = Tool.make("read_pull_request_guide", {
+   description:
+@@ -579,7 +580,8 @@ const ReadPullRequestGuideTool = Tool.ma
+   .annotate(Tool.Readonly, true)
+   .annotate(Tool.Destructive, false)
+   .annotate(Tool.Idempotent, true)
+-  .annotate(Tool.OpenWorld, true);
++  .annotate(Tool.OpenWorld, true)
++  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutExternalTools);
+ 
+ export const ThreadPullRequestInput = Schema.Struct({
+   environmentId: OrchestratorMcpEnvironmentTarget,
+Index: t3code/lib/t3code/apps/server/src/policy/ManagedPolicy.test.ts
+===================================================================
+--- t3code.orig/lib/t3code/apps/server/src/policy/ManagedPolicy.test.ts
++++ t3code/lib/t3code/apps/server/src/policy/ManagedPolicy.test.ts
+@@ -63,13 +63,19 @@ it.layer(NodeServices.layer)("ManagedPol
+         JSON.stringify({
+           schemaVersion: 1,
+           organization: "Example Corp",
+-          limits: { webhookTasks: false, telemetry: true, previewTunnel: false },
++          limits: {
++            webhookTasks: false,
++            telemetry: true,
++            previewTunnel: false,
++            mcpExternalTools: false,
++          },
+         }),
+       );
+       assert.deepEqual(policy.summary?.limits, {
+         webhookTasks: false,
+         telemetry: true,
+         previewTunnel: false,
++        mcpExternalTools: false,
+       });
+       assert.equal(ManagedPolicy.deniedBy(policy, "webhookTasks"), "Example Corp");
+       assert.equal(ManagedPolicy.deniedBy(policy, "previewTunnel"), "Example Corp");
+Index: t3code/lib/t3code/apps/server/src/policy/ManagedPolicy.ts
+===================================================================
+--- t3code.orig/lib/t3code/apps/server/src/policy/ManagedPolicy.ts
++++ t3code/lib/t3code/apps/server/src/policy/ManagedPolicy.ts
+@@ -153,6 +153,7 @@ function summarizeLimits(
+     previewTunnel,
+     worktreeLayoutCommands,
+     linkedEnvironments,
++    mcpExternalTools,
+     providers,
+     updates,
+   } = document.limits ?? {};
+@@ -167,6 +168,7 @@ function summarizeLimits(
+     ...(previewTunnel === undefined ? {} : { previewTunnel }),
+     ...(worktreeLayoutCommands === undefined ? {} : { worktreeLayoutCommands }),
+     ...(linkedEnvironments === undefined ? {} : { linkedEnvironments }),
++    ...(mcpExternalTools === undefined ? {} : { mcpExternalTools }),
+     ...(providers?.allowedDrivers === undefined && Object.keys(lockedInstanceFields).length === 0
+       ? {}
+       : {
+Index: t3code/lib/t3code/packages/contracts/src/managedPolicy.ts
+===================================================================
+--- t3code.orig/lib/t3code/packages/contracts/src/managedPolicy.ts
++++ t3code/lib/t3code/packages/contracts/src/managedPolicy.ts
+@@ -87,6 +87,8 @@ export const ManagedPolicyLimits = Schem
+   worktreeLayoutCommands: Schema.optionalKey(Schema.Boolean),
+   /** `false` turns links to other environments off, existing ones included; they can still be unlinked. */
+   linkedEnvironments: Schema.optionalKey(Schema.Boolean),
++  /** `false` hides and refuses external forge/issue-tracker MCP tools while keeping thread-link tools. */
++  mcpExternalTools: Schema.optionalKey(Schema.Boolean),
+   providers: Schema.optionalKey(ManagedProviderLimits),
+   updates: Schema.optionalKey(ManagedUpdatesPolicy),
+ });
+@@ -104,6 +106,7 @@ export const ManagedPolicySummaryLimits
+   previewTunnel: Schema.optionalKey(Schema.Boolean),
+   worktreeLayoutCommands: Schema.optionalKey(Schema.Boolean),
+   linkedEnvironments: Schema.optionalKey(Schema.Boolean),
++  mcpExternalTools: Schema.optionalKey(Schema.Boolean),
+   providers: Schema.optionalKey(
+     Schema.Struct({
+       /** Absent means every driver is allowed. */
+@@ -221,6 +224,7 @@ const CAPABILITY_LABELS = {
+   previewTunnel: "opening this machine's local servers on other devices",
+   worktreeLayoutCommands: "project worktree layout commands",
+   linkedEnvironments: "linked environments",
++  mcpExternalTools: "external forge and issue tracker MCP tools",
+ } as const;
+ 
+ /** Why a capability is unavailable on an environment with `summary`, or undefined when allowed. */
