@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 export QUILTRC="$PWD/.quiltrc"
 src=lib/t3code
 web=$src/apps/web
-UPSTREAM_VERSION=0.1.16
+UPSTREAM_VERSION=0.1.17
 export T3CODE_DESKTOP_UPDATE_REPOSITORY=astrateam-net/t3code T3CODE_WEB_SOURCEMAP=0
 unset APP_VERSION VITE_HTTP_URL VITE_WS_URL
 
