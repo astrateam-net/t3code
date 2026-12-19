@@ -10,6 +10,16 @@ re-releases at `v1.16.1`, `v1.16.2`, and so on.
 
 Based on upstream T3 Code `v0.1.16`.
 
+- Patch `apps/mobile` for Plane (Plane logomark in Issue Tracker settings, hide
+  Plane project UUIDs in Issues list/detail/edit screens).
+- Support custom iOS bundle ID, Apple team, app name, opaque 1024×1024 `AT Core`
+  icon, and Clerk OAuth callback scheme override (`withClerkCallbackScheme.cjs`),
+  plus `scripts/ios-testflight` for one-command TestFlight uploads.
+
+## v1.16.1 (2026-12-19)
+
+Based on upstream T3 Code `v0.1.16`.
+
 - Embed upstream's public T3 Connect configuration (`T3CODE_RELAY_URL` and
   public Clerk IDs from `.env.example`, still overridable via environment
   variables) into all Linux CLI/server and desktop builds so `t3 connect` and

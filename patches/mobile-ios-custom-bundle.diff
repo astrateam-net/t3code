@@ -1,0 +1,168 @@
+Index: b/lib/t3code/apps/mobile/app.config.ts
+===================================================================
+--- a/lib/t3code/apps/mobile/app.config.ts
++++ b/lib/t3code/apps/mobile/app.config.ts
+@@ -16,9 +16,23 @@
+   process.env.MOBILE_VERSION_POLICY ??
+   (APP_VARIANT === "development" ? "appVersion" : "fingerprint");
+ 
+-const personalTeamBundleIdentifier = repoEnv.T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID?.trim();
++const personalTeamBundleIdentifier = repoEnv.T3CODE_IOS_BUNDLE_ID?.trim()
++  ? undefined
++  : repoEnv.T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID?.trim();
++const customIosBundleIdentifier = repoEnv.T3CODE_IOS_BUNDLE_ID?.trim();
++const customAppleTeamId = repoEnv.T3CODE_APPLE_TEAM_ID?.trim();
++const customAppName = repoEnv.T3CODE_MOBILE_APP_NAME?.trim();
++const customScheme = repoEnv.T3CODE_MOBILE_SCHEME?.trim();
++const customIcon = repoEnv.T3CODE_MOBILE_ICON?.trim();
++const customBuildNumber = repoEnv.T3CODE_MOBILE_BUILD_NUMBER?.trim();
+ const IOS_BUNDLE_IDENTIFIER_PATTERN = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+ 
++if (customIosBundleIdentifier && !IOS_BUNDLE_IDENTIFIER_PATTERN.test(customIosBundleIdentifier)) {
++  throw new Error(
++    "T3CODE_IOS_BUNDLE_ID must be a reverse-DNS identifier such as net.astrateam.t3code.",
++  );
++}
++
+ // Compiled into the native project. Without a relay, Observe's native side could dispatch to
+ // Expo's own ingest before observe.ts turns it off; `.invalid` never resolves (RFC 6761).
+ const observeEndpointUrl = repoEnv.T3CODE_RELAY_URL?.trim()
+@@ -115,8 +129,9 @@
+ // Copied thread links open the app. app.t3.codes/.well-known lists every variant's identifiers.
+ const HOSTED_APP_HOST = "app.t3.codes";
+ const iosBundleIdentifier = isIosPersonalTeamBuild
+-  ? personalTeamBundleIdentifier!
+-  : variant.iosBundleIdentifier;
++  ? (customIosBundleIdentifier ?? personalTeamBundleIdentifier!)
++  : (customIosBundleIdentifier ?? variant.iosBundleIdentifier);
++const isCustomIosBundle = iosBundleIdentifier !== variant.iosBundleIdentifier;
+ 
+ const dmSansFonts = {
+   regular: "@expo-google-fonts/dm-sans/400Regular/DMSans_400Regular.ttf",
+@@ -234,38 +249,47 @@
+ // Match iOS PostScript names on Android so RN and the native composer share fonts before runtime loading.
+ 
+ const config: ExpoConfig = {
+-  name: variant.appName,
++  name: customAppName || variant.appName,
+   slug: "t3-code",
+   platforms: ["ios", "android"],
+-  scheme: variant.scheme,
++  scheme: customScheme || variant.scheme,
+   version: repoEnv.T3CODE_MOBILE_VERSION ?? "2.5.0",
+   runtimeVersion: {
+     // Skip costly fingerprinting on dev launches; preview and production OTAs require matching native projects.
+     policy: runtimeVersionPolicy,
+   },
+   orientation: "portrait",
+-  icon: variant.assets.appIcon,
++  icon: customIcon || (isCustomIosBundle ? "./assets/at-core-icon-1024.png" : variant.assets.appIcon),
+   userInterfaceStyle: "automatic",
+-  updates: {
+-    enabled: repoEnv.T3CODE_MOBILE_UPDATES_ENABLED !== "0",
+-    url: "https://u.expo.dev/d763fcb8-d37c-41ea-a773-b54a0ab4a454",
+-    checkAutomatically: "ON_LOAD",
+-    fallbackToCacheTimeout: 0,
+-  },
++  updates: isCustomIosBundle
++    ? {
++        enabled: false,
++      }
++    : {
++        enabled: repoEnv.T3CODE_MOBILE_UPDATES_ENABLED !== "0",
++        url: "https://u.expo.dev/d763fcb8-d37c-41ea-a773-b54a0ab4a454",
++        checkAutomatically: "ON_LOAD",
++        fallbackToCacheTimeout: 0,
++      },
+   ios: {
+-    icon: variant.assets.iosIcon,
++    icon: customIcon || (isCustomIosBundle ? "./assets/at-core-icon-1024.png" : variant.assets.iosIcon),
++    ...(customBuildNumber ? { buildNumber: customBuildNumber } : {}),
+     supportsTablet: true,
+     requireFullScreen: process.env.T3_SHOWCASE_CAPTURE_BUILD === "1",
+     bundleIdentifier: iosBundleIdentifier,
+     // Avoid Personal Team fallback: it cannot sign App Groups, Apple sign-in or push entitlements.
+-    appleTeamId: "ARK85ZXQ4Z",
+-    associatedDomains: [
+-      `applinks:${variant.relyingParty}`,
+-      `webcredentials:${variant.relyingParty}`,
+-      `applinks:${HOSTED_APP_HOST}`,
+-    ],
++    appleTeamId: customAppleTeamId || "ARK85ZXQ4Z",
++    ...(isCustomIosBundle
++      ? {}
++      : {
++          associatedDomains: [
++            `applinks:${variant.relyingParty}`,
++            `webcredentials:${variant.relyingParty}`,
++            `applinks:${HOSTED_APP_HOST}`,
++          ],
++        }),
+     entitlements: {
+-      "keychain-access-groups": [`$(AppIdentifierPrefix)${variant.iosBundleIdentifier}`],
++      "keychain-access-groups": [`$(AppIdentifierPrefix)${iosBundleIdentifier}`],
+     },
+     infoPlist: {
+       UISupportedInterfaceOrientations: [
+@@ -285,6 +309,12 @@
+       // System picture in picture needs background audio to start and survive outside the app.
+       UIBackgroundModes: ["audio"],
+       ITSAppUsesNonExemptEncryption: false,
++      ...(isCustomIosBundle
++        ? {
++            T3CodeClerkCallbackScheme:
++              repoEnv.T3CODE_CLERK_CALLBACK_SCHEME?.trim() || variant.iosBundleIdentifier,
++          }
++        : {}),
+       // Capture builds disable multitasking because iPadOS otherwise ignores orientation requests.
+       ...(process.env.T3_SHOWCASE_CAPTURE_BUILD === "1"
+         ? {
+@@ -387,7 +417,11 @@
+       },
+     ],
+     // Gate Clerk here: withoutIosPersonalTeamCapabilities runs too early to strip its entitlement.
+-    ["@clerk/expo", { theme: "./clerk-theme.json", appleSignIn: !isIosPersonalTeamBuild }],
++    [
++      "@clerk/expo",
++      { theme: "./clerk-theme.json", appleSignIn: !isIosPersonalTeamBuild && !isCustomIosBundle },
++    ],
++    ...(isCustomIosBundle ? ["./plugins/withClerkCallbackScheme.cjs"] : []),
+     "expo-web-browser",
+     [
+       "expo-quick-actions",
+@@ -497,12 +531,16 @@
+       tracesDataset: repoEnv.EXPO_PUBLIC_OTLP_TRACES_DATASET ?? null,
+       tracesToken: repoEnv.EXPO_PUBLIC_OTLP_TRACES_TOKEN ?? null,
+     },
+-    eas: {
+-      projectId: "d763fcb8-d37c-41ea-a773-b54a0ab4a454",
+-      observe: { endpointUrl: observeEndpointUrl },
+-    },
++    ...(isCustomIosBundle
++      ? {}
++      : {
++          eas: {
++            projectId: "d763fcb8-d37c-41ea-a773-b54a0ab4a454",
++            observe: { endpointUrl: observeEndpointUrl },
++          },
++        }),
+   },
+-  owner: "pingdotgg",
++  ...(isCustomIosBundle ? {} : { owner: "pingdotgg" }),
+   experiments: {
+     // Metro only runs babel-plugin-react-compiler when this is set; see src/reactCompilerCoverage.test.ts.
+     reactCompiler: true,
+Index: b/lib/t3code/apps/mobile/plugins/withShareExtensionDisplayName.cjs
+===================================================================
+--- a/lib/t3code/apps/mobile/plugins/withShareExtensionDisplayName.cjs
++++ b/lib/t3code/apps/mobile/plugins/withShareExtensionDisplayName.cjs
+@@ -72,6 +72,9 @@
+       const buildConfiguration = buildConfigurations[reference.value];
+       if (buildConfiguration?.buildSettings) {
+         buildConfiguration.buildSettings.INFOPLIST_KEY_CFBundleDisplayName = `"${displayName}"`;
++        if (config.ios?.appleTeamId) {
++          buildConfiguration.buildSettings.DEVELOPMENT_TEAM = config.ios.appleTeamId;
++        }
+       }
+     }
+     return cfg;
