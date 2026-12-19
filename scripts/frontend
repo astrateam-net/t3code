@@ -61,6 +61,25 @@ has_all() {
   done
 }
 
+# Bake upstream's public T3 Connect identifiers (from .env.example) unless the
+# caller overrides them via environment variables.
+load_t3_connect_public_config() {
+  local env_example="$src/.env.example"
+  local key value
+  for key in \
+    T3CODE_CLERK_PUBLISHABLE_KEY \
+    T3CODE_CLERK_JWT_TEMPLATE \
+    T3CODE_CLERK_CLI_OAUTH_CLIENT_ID \
+    T3CODE_RELAY_URL; do
+    if [[ -z ${!key:-} && -f $env_example ]]; then
+      value=$(sed -n "s|^${key}=||p" "$env_example" | head -n 1)
+      if [[ -n $value ]]; then
+        export "${key}=${value}"
+      fi
+    fi
+  done
+}
+
 case ${1:-} in
   apply) apply_series ;;
   install)
@@ -84,6 +103,7 @@ case ${1:-} in
     ;;
   build)
     apply_series
+    load_t3_connect_public_config
     version="${2:-$(release_version 0)}"
     validate_version "$version"
     (cd "$web" && APP_VERSION="$version" pnpm exec vp build)
@@ -111,6 +131,7 @@ case ${1:-} in
     version="${2:-${RELEASE_VERSION:-$(release_version 0)}}"
     validate_version "$version"
     apply_series
+    load_t3_connect_public_config
     stage=$(mktemp -d)
     manifests=(
       apps/server/package.json
@@ -201,6 +222,7 @@ case ${1:-} in
         ;;
     esac
     apply_series
+    load_t3_connect_public_config
     stage=$(mktemp -d)
     trap 'rm -rf "$stage"' EXIT
 

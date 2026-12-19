@@ -40,6 +40,15 @@ execFileSync(binary, ["policy", "check", policyPath], {
   encoding: "utf8",
   timeout: 30000,
 });
+const connectHelp = execFileSync(binary, ["connect", "--help"], {
+  cwd,
+  env,
+  encoding: "utf8",
+  timeout: 30000,
+});
+if (connectHelp.includes("unavailable")) {
+  throw new Error(`Expected T3 Connect public config to be embedded:\n${connectHelp}`);
+}
 
 const port = "47704";
 const origin = `http://127.0.0.1:${port}`;
