@@ -10,6 +10,15 @@ re-releases at `v1.16.1`, `v1.16.2`, and so on.
 
 Based on upstream T3 Code `v0.1.16`.
 
+- Embed upstream's public T3 Connect configuration (`T3CODE_RELAY_URL` and
+  public Clerk IDs from `.env.example`, still overridable via environment
+  variables) into all Linux CLI/server and desktop builds so `t3 connect` and
+  T3 Connect pairing work out of the box alongside direct `t3 pair`.
+
+## v1.16.0 (2026-12-19)
+
+Based on upstream T3 Code `v0.1.16`.
+
 - Build standalone Linux (`x64` and `arm64`) server/CLI archives alongside
   macOS (`arm64`), Linux (`x64` and `arm64`), and Windows (`x64`) desktop
   installers with auto-updates pointed at `astrateam-net/t3code`.
