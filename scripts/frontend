@@ -4,9 +4,9 @@ cd "$(dirname "$0")/.."
 export QUILTRC="$PWD/.quiltrc"
 src=lib/t3code
 web=$src/apps/web
-export APP_VERSION=0.1.16
+UPSTREAM_VERSION=0.1.16
 export T3CODE_DESKTOP_UPDATE_REPOSITORY=astrateam-net/t3code T3CODE_WEB_SOURCEMAP=0
-unset VITE_HTTP_URL VITE_WS_URL
+unset APP_VERSION VITE_HTTP_URL VITE_WS_URL
 
 if [[ ${1:-} == pop ]]; then
   scripts/overlay.mjs pop
@@ -19,18 +19,18 @@ release_version() {
     echo "Invalid patch number: $patch" >&2
     exit 1
   fi
-  echo "${APP_VERSION#*.}.${patch}"
+  echo "${UPSTREAM_VERSION#*.}.${patch}"
 }
 
 validate_version() {
   local version="$1"
-  local base="${APP_VERSION#*.}"
+  local base="${UPSTREAM_VERSION#*.}"
   if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
     echo "Invalid release version: $version" >&2
     exit 1
   fi
   if [[ $version != "$base".* ]]; then
-    echo "Release version $version must start with $base. (upstream $APP_VERSION)" >&2
+    echo "Release version $version must start with $base. (upstream $UPSTREAM_VERSION)" >&2
     exit 1
   fi
 }
@@ -84,7 +84,9 @@ case ${1:-} in
     ;;
   build)
     apply_series
-    (cd "$web" && pnpm exec vp build)
+    version="${2:-$(release_version 0)}"
+    validate_version "$version"
+    (cd "$web" && APP_VERSION="$version" pnpm exec vp build)
     node "$web/scripts/verify-built-boot.ts"
     rm -rf "$src/apps/server/dist/client"
     mkdir -p "$src/apps/server/dist"
@@ -132,7 +134,7 @@ case ${1:-} in
     done
 
     (cd "$src" && pnpm exec node scripts/update-release-package-versions.ts "$version")
-    (cd "$web" && pnpm exec vp build)
+    (cd "$web" && APP_VERSION="$version" pnpm exec vp build)
     node "$web/scripts/verify-built-boot.ts"
     rm -rf "$src/apps/server/dist/client"
     mkdir -p "$src/apps/server/dist"
@@ -144,7 +146,7 @@ case ${1:-} in
     cp "$src/native/resource-monitor/target/$rust_target/release/t3-resource-monitor" \
       "$stage/resource-monitor/linux-$arch/t3-resource-monitor"
 
-    (cd "$src" && pnpm exec node apps/server/scripts/cli.ts build-exe --verbose)
+    (cd "$src" && APP_VERSION="$version" pnpm exec node apps/server/scripts/cli.ts build-exe --verbose)
     out_dir="$PWD/dist"
     mkdir -p "$out_dir"
     (cd "$src" && pnpm exec node scripts/build-cli-archive.ts \

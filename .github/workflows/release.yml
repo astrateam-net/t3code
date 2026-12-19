@@ -56,7 +56,7 @@ jobs:
         run: |
           tag="${RAW_TAG#update/}"
           tag="v${tag#v}"
-          pinned="$(sed -n 's/^export APP_VERSION=//p' scripts/frontend)"
+          pinned="$(sed -n 's/^UPSTREAM_VERSION=//p' scripts/frontend)"
           if [[ "v$pinned" != "$tag" ]]; then
             echo "scripts/frontend pins v$pinned but the release requested $tag" >&2
             exit 1

@@ -37,7 +37,7 @@ jobs:
       - name: Check current pin
         id: check
         run: |
-          current="v$(sed -n 's/^export APP_VERSION=//p' scripts/frontend)"
+          current="v$(sed -n 's/^UPSTREAM_VERSION=//p' scripts/frontend)"
           if [[ $current == "$TAG" ]]; then
             echo "Already pinned to $TAG"
             echo "done=true" >> "$GITHUB_OUTPUT"
@@ -61,7 +61,7 @@ jobs:
           git -C lib/t3code fetch --depth 1 origin "refs/tags/$TAG:refs/tags/$TAG"
           git -C lib/t3code checkout --detach "$TAG"
           bare="${TAG#v}"
-          sed -i "s/^export APP_VERSION=.*/export APP_VERSION=$bare/" scripts/frontend
+          sed -i "s/^UPSTREAM_VERSION=.*/UPSTREAM_VERSION=$bare/" scripts/frontend
           export QUILTRC="$PWD/.quiltrc"
           quilt push -a > .cache-quilt.log 2>&1
           status=$?
@@ -85,7 +85,7 @@ jobs:
           delete-branch: true
           draft: true
           body: |
-            Moves `lib/t3code` to `${{ env.TAG }}` and updates `APP_VERSION` in `scripts/frontend`.
+            Moves `lib/t3code` to `${{ env.TAG }}` and updates `UPSTREAM_VERSION` in `scripts/frontend`.
 
             - Patch series status: **${{ steps.restack.outputs.quilt_status }}**
 
