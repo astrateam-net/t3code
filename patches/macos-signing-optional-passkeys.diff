@@ -1,0 +1,58 @@
+Index: b/lib/t3code/scripts/build-desktop-artifact.test.ts
+===================================================================
+--- a/lib/t3code/scripts/build-desktop-artifact.test.ts
++++ b/lib/t3code/scripts/build-desktop-artifact.test.ts
+@@ -26,6 +26,7 @@
+   renderMacPasskeyEntitlements,
+   resolveMacFileExclusions,
+   resolveMacWebAuthnEntitlements,
++  resolveOptionalMacPasskeySigningConfiguration,
+   resolveMacPasskeySigningConfiguration,
+   resolveMergedStageDependencies,
+   stageWslRuntimeArchive,
+@@ -887,6 +888,16 @@
+     }),
+   );
+ 
++  it("skips macOS passkey configuration when no provisioning profile is configured", () => {
++    assert.strictEqual(resolveOptionalMacPasskeySigningConfiguration({}), undefined);
++    assert.strictEqual(
++      resolveOptionalMacPasskeySigningConfiguration({
++        T3CODE_APPLE_TEAM_ID: "ABC1234567",
++      }),
++      undefined,
++    );
++  });
++
+   it("derives macOS passkey signing configuration from the Clerk publishable key", () => {
+     const configuration = resolveMacPasskeySigningConfiguration({
+       T3CODE_APPLE_TEAM_ID: "abc1234567",
+Index: b/lib/t3code/scripts/build-desktop-artifact.ts
+===================================================================
+--- a/lib/t3code/scripts/build-desktop-artifact.ts
++++ b/lib/t3code/scripts/build-desktop-artifact.ts
+@@ -1265,6 +1265,15 @@
+   return parsed.hostname;
+ }
+ 
++export function resolveOptionalMacPasskeySigningConfiguration(
++  env: Readonly<Record<string, string | undefined>>,
++): MacPasskeySigningConfiguration | undefined {
++  if (!env.T3CODE_MACOS_PROVISIONING_PROFILE?.trim()) {
++    return undefined;
++  }
++  return resolveMacPasskeySigningConfiguration(env);
++}
++
+ export function resolveMacPasskeySigningConfiguration(
+   env: Readonly<Record<string, string | undefined>>,
+ ): MacPasskeySigningConfiguration {
+@@ -4064,7 +4073,7 @@
+   const configuredMacPasskeySigning =
+     options.platform === "mac" && options.signed
+       ? yield* Effect.try({
+-          try: () => resolveMacPasskeySigningConfiguration(loadRepoEnv({ repoRoot })),
++          try: () => resolveOptionalMacPasskeySigningConfiguration(loadRepoEnv({ repoRoot })),
+           catch: MacPasskeySigningConfigurationResolutionError.fromCause,
+         })
+       : undefined;
