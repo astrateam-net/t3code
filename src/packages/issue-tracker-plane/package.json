@@ -30,6 +30,6 @@
     "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
     "vite-plus": "catalog:",
-    "@types/hast": "3.0.4"
+    "@types/hast": "3.0.5"
   }
 }
