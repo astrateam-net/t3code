@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Build and upload AT Core (iOS) to TestFlight via Xcode automatic signing.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+build_number="${1:-1}"
+version="${2:-$(scripts/frontend version 0)}"
+bundle_id="${T3CODE_IOS_BUNDLE_ID:-net.astrateam.t3code}"
+team_id="${T3CODE_APPLE_TEAM_ID:-8L9RW3CX2C}"
+app_name="${T3CODE_MOBILE_APP_NAME:-AT Core}"
+scheme_name="${app_name// /}"
+
+scripts/frontend apply
+trap 'rm -rf lib/t3code/apps/mobile/ios "$stage"' EXIT
+stage=$(mktemp -d)
+
+env_example="lib/t3code/.env.example"
+for key in \
+  T3CODE_CLERK_PUBLISHABLE_KEY \
+  T3CODE_CLERK_JWT_TEMPLATE \
+  T3CODE_CLERK_CLI_OAUTH_CLIENT_ID \
+  T3CODE_RELAY_URL; do
+  if [[ -z ${!key:-} && -f $env_example ]]; then
+    value=$(sed -n "s|^${key}=||p" "$env_example" | head -n 1)
+    if [[ -n $value ]]; then
+      export "${key}=${value}"
+    fi
+  fi
+done
+
+export APP_VARIANT=production
+export EXPO_NO_GIT_STATUS=1
+export T3CODE_IOS_BUNDLE_ID="$bundle_id"
+export T3CODE_APPLE_TEAM_ID="$team_id"
+export T3CODE_MOBILE_APP_NAME="$app_name"
+export T3CODE_MOBILE_VERSION="$version"
+export T3CODE_MOBILE_BUILD_NUMBER="$build_number"
+
+(cd lib/t3code/apps/mobile && pnpm exec expo prebuild --clean --platform ios --no-install)
+(cd lib/t3code/apps/mobile/ios && mise x cocoapods@1.17.0 -- pod install)
+
+cat >"$stage/ExportOptions.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>destination</key>
+  <string>upload</string>
+  <key>method</key>
+  <string>app-store-connect</string>
+  <key>signingStyle</key>
+  <string>automatic</string>
+  <key>teamID</key>
+  <string>${team_id}</string>
+  <key>uploadSymbols</key>
+  <true/>
+  <key>manageAppVersionAndBuildNumber</key>
+  <false/>
+</dict>
+</plist>
+PLIST
+
+(
+  cd lib/t3code/apps/mobile
+  xcodebuild \
+    -workspace "ios/${scheme_name}.xcworkspace" \
+    -scheme "$scheme_name" \
+    -configuration Release \
+    -destination "generic/platform=iOS" \
+    -archivePath "$stage/${scheme_name}.xcarchive" \
+    -derivedDataPath "$stage/derived" \
+    -allowProvisioningUpdates \
+    -quiet \
+    archive
+
+  xcodebuild \
+    -exportArchive \
+    -archivePath "$stage/${scheme_name}.xcarchive" \
+    -exportOptionsPlist "$stage/ExportOptions.plist" \
+    -exportPath "$stage/export" \
+    -allowProvisioningUpdates
+)
