@@ -1,0 +1,300 @@
+Index: b/lib/t3code/apps/server/src/mcp/McpHttpServer.test.ts
+===================================================================
+--- a/lib/t3code/apps/server/src/mcp/McpHttpServer.test.ts
++++ b/lib/t3code/apps/server/src/mcp/McpHttpServer.test.ts
+@@ -1706,6 +1706,128 @@
+     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+ );
+ 
++it.effect(
++  "hides and refuses external forge and issue-tracker MCP tools when Labs setting mcpExternalToolsEnabled is off",
++  () =>
++    Effect.scoped(
++      Effect.gen(function* () {
++        let forgeLookups = 0;
++        const scope: McpInvocationContext.McpThreadInvocationScope = {
++          environmentId,
++          requestNamespace: "labsToken",
++          thread: {
++            threadId: ThreadId.make("thread-labs"),
++            providerSessionId: "labsToken",
++            providerInstanceId: ProviderInstanceId.make("claudeAgent"),
++            subagent: false,
++          },
++          client: undefined,
++          capabilities: new Set(["pull-requests", "issues"]),
++          issuedAt: 1,
++        };
++        const serverLayer = McpHttpServer.layerMcpTransport(
++          Layer.mergeAll(
++            McpHttpServer.layerPullRequestsToolkit,
++            McpHttpServer.layerIssuesToolkit,
++          ),
++        ).pipe(
++          Layer.provide(ServerSettings.layerTest({ mcpExternalToolsEnabled: false })),
++          Layer.provide(
++            Layer.mock(McpSessionRegistry.McpSessionRegistry)({
++              resolve: (token) => Effect.succeed(token === "labsToken" ? scope : undefined),
++            }),
++          ),
++          Layer.provide(
++            Layer.mergeAll(
++              McpToolAccessTestkit.liveThreadsLayer,
++              Layer.mock(ProjectService.ProjectService)({}),
++              Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
++              Layer.mock(PullRequestService.PullRequestService)({
++                servesProject: () =>
++                  Effect.sync(() => {
++                    forgeLookups += 1;
++                    return true;
++                  }),
++              }),
++              Layer.mock(IssueService.IssueService)({}),
++              Layer.mock(ThreadIssueService.ThreadIssueService)({}),
++              Layer.mock(GitManager.GitManager)({}),
++              Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
++              Layer.mock(Orchestrator.OrchestratorV2)({}),
++              Layer.mock(ProjectionStore.ProjectionStoreV2)({
++                getThreadShell: () =>
++                  Effect.succeed({ projectId: ProjectId.make("project-labs") } as never),
++              }),
++              NodeServices.layer,
++              NodeCrypto.layer,
++            ),
++          ),
++        );
++        yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
++          Layer.build,
++        );
++        const httpClient = yield* HttpClient.HttpClient;
++        const headers = {
++          accept: "application/json, text/event-stream",
++          authorization: "Bearer labsToken",
++        };
++        const initialize = yield* httpClient.post("/mcp", {
++          headers,
++          body: HttpBody.text(
++            `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
++            "application/json",
++          ),
++        });
++        const sessionHeaders = {
++          ...headers,
++          "mcp-session-id": initialize.headers["mcp-session-id"]!,
++          "mcp-protocol-version": "2025-06-18",
++        };
++        const listed = yield* httpClient.post("/mcp", {
++          headers: sessionHeaders,
++          body: HttpBody.text(
++            `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`,
++            "application/json",
++          ),
++        });
++        const listedBody = (yield* listed.json) as {
++          readonly result: { readonly tools: ReadonlyArray<{ readonly name: string }> };
++        };
++        expect(listedBody.result.tools.map((tool) => tool.name).toSorted()).toEqual([
++          "link_issue",
++          "link_pull_request",
++          "link_pull_requests",
++          "list_thread_issues",
++          "list_thread_pull_requests",
++          "unlink_issue",
++          "unlink_pull_request",
++          "unlink_pull_requests",
++          "unwatch_pull_request",
++          "watch_pull_request",
++        ]);
++        expect(forgeLookups).toBe(0);
++
++        const called = yield* httpClient.post("/mcp", {
++          headers: sessionHeaders,
++          body: HttpBody.text(
++            JSON.stringify({
++              jsonrpc: "2.0",
++              id: 3,
++              method: "tools/call",
++              params: { name: "list_issues", arguments: {} },
++            }),
++            "application/json",
++          ),
++        });
++        const callBody = (yield* called.json) as {
++          readonly error?: { readonly message: string };
++          readonly result?: { readonly isError?: boolean };
++        };
++        expect(callBody.error !== undefined || callBody.result?.isError === true).toBe(true);
++      }),
++    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
++);
++
+ // Claude retries an MCP request after 5 seconds and gives up on the server after 30.
+ it.effect("admits an MCP request while the thread's forge lookup has not answered", () =>
+   Effect.scoped(
+Index: b/lib/t3code/apps/server/src/mcp/McpHttpServer.ts
+===================================================================
+--- a/lib/t3code/apps/server/src/mcp/McpHttpServer.ts
++++ b/lib/t3code/apps/server/src/mcp/McpHttpServer.ts
+@@ -339,11 +339,13 @@
+       agentFeedback: settings.agentFeedback.mode,
+       workflows: settings.workflowsEnabled,
+       threadGroups: settings.threadGroupsEnabled,
++      mcpExternalTools: settings.mcpExternalToolsEnabled,
+     })),
+     Effect.orElseSucceed(() => ({
+       agentFeedback: "off" as const,
+       workflows: false,
+       threadGroups: false,
++      mcpExternalTools: true,
+     })),
+   );
+   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
+@@ -422,7 +424,8 @@
+     );
+     if (asked === undefined) return invalidModeLimit;
+     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
+-    const { agentFeedback, workflows, threadGroups } = yield* settingsFlags;
++    const { agentFeedback, workflows, threadGroups, mcpExternalTools } = yield* settingsFlags;
++    const externalToolsAllowed = externalToolsDisabled === undefined && mcpExternalTools;
+     if (limited.client?.linked === true && linksDisabled !== undefined) {
+       return linkedEnvironmentsOff;
+     }
+@@ -430,7 +433,7 @@
+     // A hung forge CLI must not hold the request past the client's connect timeout, and an
+     // abandoned wait must not interrupt the lookup, or every retry starts it over.
+     const forge =
+-      externalToolsDisabled !== undefined
++      !externalToolsAllowed
+         ? false
+         : limited.thread === undefined
+           ? undefined
+@@ -444,7 +447,7 @@
+     return {
+       ...limited,
+       linkedEnvironments: linksDisabled === undefined,
+-      mcpExternalTools: externalToolsDisabled === undefined,
++      mcpExternalTools: externalToolsAllowed,
+       agentFeedback,
+       workflows,
+       threadGroups,
+Index: b/lib/t3code/apps/web/src/components/settings/LabsSettingsPanel.tsx
+===================================================================
+--- a/lib/t3code/apps/web/src/components/settings/LabsSettingsPanel.tsx
++++ b/lib/t3code/apps/web/src/components/settings/LabsSettingsPanel.tsx
+@@ -51,6 +51,7 @@
+         <WorkflowSkippedRunsRow />
+         <BackgroundCompactionRow />
+         <McpGatewayRow />
++        <McpExternalToolsRow />
+         <SimlockHostsRow />
+         <FastWorktreeCheckoutRow />
+         <AgentFeedbackRow />
+@@ -343,6 +344,42 @@
+         />
+       }
+     />
++  );
++}
++
++function McpExternalToolsRow() {
++  const searchableSetting = useSearchableSetting();
++  const settings = useScopedSettings();
++  const updateSettings = useUpdateScopedSettings();
++  const gt = useGT();
++  const messages = useMessages();
++  const scope = useOptionalSettingsScope();
++  const primaryPolicy = usePrimaryManagedPolicy();
++  const externalToolsDenial = firstManagedDenial(
++    scope
++      ? scope.connectedEnvironments.map((environment) => environment.serverConfig?.managedPolicy)
++      : [primaryPolicy],
++    (policy) => managedCapabilityDenial(policy, "mcpExternalTools", messages),
++  );
++  return (
++    <SettingsRow
++      serverScoped
++      {...searchableSetting("mcp-external-tools")}
++      settingKeys={["mcpExternalToolsEnabled"]}
++      managed={externalToolsDenial}
++      description={gt`Expose external forge and issue-tracker MCP tools (pull requests and issues) to agents on this server. While off, agents keep thread-link tools and external actions are hidden and refused.`}
++      control={
++        <ScopedSwitch
++          settingKeys={["mcpExternalToolsEnabled"]}
++          checked={externalToolsDenial ? false : settings.mcpExternalToolsEnabled}
++          disabled={externalToolsDenial !== undefined}
++          onCheckedChange={(checked) =>
++            updateSettings({ mcpExternalToolsEnabled: Boolean(checked) })
++          }
++          aria-label={gt`External MCP tools`}
++        />
++      }
++    />
+   );
+ }
+ 
+Index: b/lib/t3code/apps/web/src/components/settings/settingsSearch.ts
+===================================================================
+--- a/lib/t3code/apps/web/src/components/settings/settingsSearch.ts
++++ b/lib/t3code/apps/web/src/components/settings/settingsSearch.ts
+@@ -652,6 +652,15 @@
+     searchTerms: [msg("beta mcp server gateway sign in oauth token claude codex connector proxy")],
+   },
+   {
++    id: "mcp-external-tools",
++    title: msg("External MCP tools"),
++    to: "/settings/labs",
++    scope: "environment-defaults",
++    searchTerms: [
++      msg("beta mcp external tools restrict forge github gitlab pull requests issues plane linear"),
++    ],
++  },
++  {
+     id: "simlock-hosts",
+     title: msg("Simlock device hosts (alpha)"),
+     to: "/settings/labs",
+Index: b/lib/t3code/packages/client-runtime/src/contractLabels.ts
+===================================================================
+--- a/lib/t3code/packages/client-runtime/src/contractLabels.ts
++++ b/lib/t3code/packages/client-runtime/src/contractLabels.ts
+@@ -152,7 +152,8 @@
+   | "webhookTasks"
+   | "browserCookieImport"
+   | "previewTunnel"
+-  | "worktreeLayoutCommands";
++  | "worktreeLayoutCommands"
++  | "mcpExternalTools";
+ 
+ function managedCapabilityDeniedMessage(
+   organization: string,
+@@ -178,6 +179,10 @@
+       return resolve(
+         msg`${{ organization }}'s policy does not allow project worktree layout commands.`,
+       );
++    case "mcpExternalTools":
++      return resolve(
++        msg`${{ organization }}'s policy does not allow external forge and issue tracker MCP tools.`,
++      );
+   }
+ }
+ 
+Index: b/lib/t3code/packages/contracts/src/settings.ts
+===================================================================
+--- a/lib/t3code/packages/contracts/src/settings.ts
++++ b/lib/t3code/packages/contracts/src/settings.ts
+@@ -1596,6 +1596,8 @@
+   ),
+   /** Beta: agents reach HTTP MCP servers T3 signed in to through T3, which adds the sign-in. */
+   mcpGatewayEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
++  /** Expose external forge and issue-tracker MCP tools to agents on this server. Off hides and refuses them while keeping thread-link tools. */
++  mcpExternalToolsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+   /** MCP servers whose sign-in notice the user turned off; new threads no longer show it. */
+   dismissedMcpSignIns: Schema.Array(Schema.String).pipe(
+     Schema.withDecodingDefault(Effect.succeed([])),
+@@ -2305,6 +2307,7 @@
+   promptSuggestionsEnabled: Schema.optionalKey(Schema.Boolean),
+   backgroundCompactionEnabled: Schema.optionalKey(Schema.Boolean),
+   mcpGatewayEnabled: Schema.optionalKey(Schema.Boolean),
++  mcpExternalToolsEnabled: Schema.optionalKey(Schema.Boolean),
+   dismissedMcpSignIns: Schema.optionalKey(Schema.Array(Schema.String)),
+   disabledAgentMcpServers: Schema.optionalKey(Schema.Array(Schema.String)),
+   backgroundActivity: Schema.optionalKey(

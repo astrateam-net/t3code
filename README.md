@@ -64,24 +64,28 @@ environments, direct LAN access and desktop retain their own editor behavior.
 
 ## Download
 
-The [AstraTeam release](https://github.com/astrateam-net/t3code/releases/tag/v0.1.16-at.7)
-targets T3 Code v0.1.16. Download into an empty directory and verify both archives.
+The [AstraTeam release](https://github.com/astrateam-net/t3code/releases/latest)
+uses numeric versioning derived from upstream T3 Code (`v0.1.16` → `v1.16.0`,
+with patch-series-only re-releases at `v1.16.1`, `v1.16.2`, and so on). Each
+release ships complete standalone Linux server/CLI archives (`x64` and `arm64`),
+desktop installers for macOS (`arm64` `.dmg`), Linux (`x64` and `arm64`
+`.AppImage`) and Windows (`x64` NSIS `.exe` with our Linux `x64` WSL runtime),
+auto-update metadata pointed at `astrateam-net/t3code`, and `SHA256SUMS`.
 
 ```sh
-base=https://github.com/astrateam-net/t3code/releases/download/v0.1.16-at.7
-for file in SHA256SUMS t3code-web-0.1.16.tar.gz astra-plane-0.1.16-linux-x64.tar.gz; do
+version=1.16.0
+arch=x64
+base="https://github.com/astrateam-net/t3code/releases/download/v$version"
+for file in SHA256SUMS "t3-$version-linux-$arch.tar.gz"; do
   curl -fsSLO "$base/$file" || exit 1
 done
-shasum -a 256 -c SHA256SUMS
+grep " t3-$version-linux-$arch.tar.gz$" SHA256SUMS | shasum -a 256 -c -
 ```
-
-The web bundle uses the installed server's production icons. The optional
-Linux x64 executable needs the matching upstream runtime and libraries.
-See [Deployment boundary](#deployment-boundary) before switching your Coder tile.
 
 ## Build
 
-Install Quilt and mise. Review mise.toml, then run these commands from a clean clone.
+Install Quilt, Rust and mise. Review `mise.toml`, then run these commands from
+a clean clone.
 
 ```sh
 git submodule update --init
@@ -92,29 +96,31 @@ scripts/frontend install
 scripts/frontend test
 scripts/frontend build
 scripts/frontend pop
-(cd dist && shasum -a 256 -c SHA256SUMS)
 ```
 
-To build the optional server on Linux x64, install `patchelf` and run
-`scripts/frontend server` immediately after `scripts/frontend build` and before
-popping the patches. This produces a server overlay and updates SHA256SUMS.
-The smoke test checks Plane registration against an isolated server.
+To build and smoke-test a standalone Linux server/CLI archive (`x64` or
+`arm64`), install `patchelf` and `libatomic1` and run
+`scripts/frontend archive [version]` (defaults to `1.16.0`) before popping the
+patches. To build a desktop installer, run
+`scripts/frontend desktop <mac|linux|win> <x64|arm64> [version]`.
 
-The test and build steps apply the series. Tests check TypeScript, URL handling,
-the React picker and shortcuts in Chromium. The build boots the production bundle
-in Chromium before packaging. The web archive contains static files at its root.
-Keep the license and third-party notices together with the assets.
+Run **Actions → Draft release** with the pinned upstream tag (e.g. `v0.1.16`)
+and optional `patch` number (`0`, `1`, …) to build all platforms, generate
+`SHA256SUMS`, cut release notes from `CHANGELOG.md`, and create a draft GitHub
+Release. Merging an `update/*` PR triggers the same draft release workflow.
 
 ## Deployment boundary
 
-The Linux x64 overlay supplies only the executable and notices. Use the
-matching upstream runtime for all other files, including its production icons.
-Verify both archives against pinned hashes. Keep a stock executable for rollback.
+Each archive and desktop installer is self-contained and matches the upstream
+runtime layout, so the Coder module installs the Linux archive directly from
+`release_base_url` without fetching or overlaying an upstream tarball, and
+desktop clients auto-update directly from `astrateam-net/t3code`. Verify
+downloads against `SHA256SUMS`.
 
-Serve the matching release through the owner-only T3 Coder tile. Replace the
-old compiled-JavaScript overlay when switching to this build. Retain the tile's
-pairing flow and upstream API and WebSocket routes. A release upload alone
-does not change any workspaces. Do not copy private GitHub credentials into the client.
+Serve the matching release through the owner-only T3 Coder tile. Retain the
+tile's pairing flow and upstream API and WebSocket routes. A release upload
+alone does not change any workspaces. Do not copy private GitHub credentials
+into the client.
 
 ## Project information
 

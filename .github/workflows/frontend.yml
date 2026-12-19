@@ -13,14 +13,23 @@ jobs:
   # Required by the main branch ruleset. Run on every PR, including documentation.
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y quilt patchelf
+      - run: sudo apt-get update && sudo apt-get install -y quilt patchelf libatomic1
       - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-gnu
+      - name: Cache resource monitor build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: lib/t3code/native/resource-monitor/target/x86_64-unknown-linux-gnu/release/t3-resource-monitor
+          key: resource-monitor-x86_64-${{ hashFiles('lib/t3code/native/resource-monitor/Cargo.lock', 'lib/t3code/native/resource-monitor/Cargo.toml', 'lib/t3code/native/resource-monitor/build.rs', 'lib/t3code/native/resource-monitor/src/**') }}
       - name: Check owned source and repository tooling
         run: mise run check
       - name: Check patch coverage and clean removal
@@ -33,31 +42,18 @@ jobs:
       - run: scripts/frontend test
         env:
           GOMEMLIMIT: 4GiB
-      - run: scripts/frontend build
+      - name: Build and verify standalone Linux x64 archive
+        run: scripts/frontend archive
         env:
           NODE_OPTIONS: --max-old-space-size=6144
-      - run: scripts/frontend server
-        env:
-          NODE_OPTIONS: --max-old-space-size=6144
-      - name: Verify release archives
+      - name: Verify checksums
         working-directory: dist
-        run: |
-          shasum -a 256 -c SHA256SUMS
-          tar -tzf t3code-web-*.tar.gz > "$RUNNER_TEMP/archive.txt"
-          for file in index.html LICENSE third-party-licenses.json; do
-            grep -Fx "./$file" "$RUNNER_TEMP/archive.txt"
-          done
-          if grep -E '^\./[^/]+\.(ico|png|webmanifest)$' "$RUNNER_TEMP/archive.txt"; then
-            echo "The web overlay must use upstream production icons." >&2
-            exit 1
-          fi
-          diff -u <(printf '%s\n' t3 LICENSE third-party-licenses.json) <(tar -tzf astra-plane-*.tar.gz)
+        run: shasum -a 256 -c SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: t3code-web
+          name: t3code-linux-x64
           path: |
-            dist/t3code-web-*.tar.gz
-            dist/astra-plane-*.tar.gz
+            dist/t3-*.tar.gz
             dist/SHA256SUMS
           compression-level: 0
           if-no-files-found: error

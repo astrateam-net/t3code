@@ -10,3 +10,5 @@ plane-mcp-identity.diff
 kimi-usage-limits.diff
 kimi-usage-transcripts.diff
 mcp-external-tools-policy.diff
+macos-signing-optional-passkeys.diff
+mcp-external-tools-labs.diff
